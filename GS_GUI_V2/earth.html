@@ -1,0 +1,114 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,"><title>Ground station · Earth</title>
+<link rel="stylesheet" href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css">
+<style>
+body,#earth{margin:0;height:100vh;overflow:hidden;background:#08121e;color:white;font:15px "Segoe UI",sans-serif}
+aside{position:absolute;top:18px;left:18px;background:#071625ed;padding:18px;border:1px solid #385163;border-radius:12px}
+strong{color:#62edda;letter-spacing:2px;font-size:12px}
+p{font-variant-numeric:tabular-nums;white-space:pre-line;line-height:1.6}
+button{color:white;background:#214159;border:0;border-radius:6px;padding:8px 12px;cursor:pointer}
+button:hover{background:#32678b}
+small{display:block;margin-top:12px;color:#b2c7d7}
+aside{top:12px;left:12px;padding:6px;border-radius:7px}
+aside strong,aside #legend,aside small,#center{display:none}
+aside p{margin:3px;font-size:12px}
+aside p:empty{display:none}
+button{font-size:12px;padding:6px 10px}
+#tiles{font-size:11px;margin:4px}
+</style>
+<div id="earth"></div>
+<aside><strong>EARTH / GPS TRACK</strong>
+<p id="readout">Loading globe…</p>
+<button id="center">Recenter</button> <button id="topview">Top down</button> <button id="world">Globe</button>
+<button id="imagery" aria-pressed="true">Imagery on</button>
+<small>Drag to pan · Wheel to zoom · Ctrl + drag to tilt</small>
+<div id="legend" hidden><span style="color:cyan">● Display track</span> &nbsp; <span style="color:#ffdf00">– – No drag · up to 20 s</span><br><span id="pinkKey" style="color:#ff65cc" hidden>━━ Demo preview</span></div>
+<small id="tiles">Satellite imagery · Esri</small></aside>
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+<script>
+const label=document.querySelector('#readout');
+async function start(){
+ const C=Cesium;
+ // Limit concurrent requests to the imagery host. The local telemetry
+ // endpoint remains independent of the tile request queue.
+ C.RequestScheduler.requestsByServer['server.arcgisonline.com:443']=4;
+ const imagery=new C.UrlTemplateImageryProvider({
+   url:'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+   maximumLevel:19,credit:'Esri World Imagery · Esri, Maxar, Earthstar Geographics, and the GIS User Community'
+ });
+ imagery.errorEvent.addEventListener(error=>{if(error.timesRetried<2) error.retry=true; else document.querySelector('#tiles').title='Some tiles unavailable'});
+ const v=new C.Viewer('earth',{baseLayer:new C.ImageryLayer(imagery),baseLayerPicker:false,
+   timeline:false,animation:false,geocoder:false,homeButton:false,sceneModePicker:false,
+   navigationHelpButton:false,infoBox:false,selectionIndicator:false,requestRenderMode:true,maximumRenderTimeChange:Infinity});
+ const marker=v.entities.add({show:false,point:{pixelSize:13,color:C.Color.CYAN,outlineColor:C.Color.BLACK,outlineWidth:2}});
+ // Keep one dynamic polyline. Replacing static geometry every poll can
+ // leave a frame without a trail while Cesium rebuilds its primitives.
+ let trailPoints=[];
+ const trail=v.entities.add({show:false,polyline:{
+   positions:new C.CallbackProperty(()=>trailPoints,false),
+   width:4,material:C.Color.CYAN,arcType:C.ArcType.GEODESIC
+ }});
+ v.scene.globe.maximumScreenSpaceError=3;
+ v.scene.globe.preloadSiblings=false;
+ let forecastPoints=[], fitPoints=[];
+ const forecast=v.entities.add({show:false,polyline:{positions:new C.CallbackProperty(()=>forecastPoints,false),width:5,material:new C.PolylineDashMaterialProperty({color:C.Color.YELLOW,dashLength:22}),arcType:C.ArcType.NONE}});
+ const fitLine=v.entities.add({show:false,polyline:{positions:new C.CallbackProperty(()=>fitPoints,false),width:4,material:C.Color.fromCssColorString('#ff65cc'),arcType:C.ArcType.NONE}});
+ const legend=document.querySelector('#legend');
+ let last,previous,simulation=false;
+ function focus(pitch){
+   if(!last)return;
+   const target=simulation ? C.Cartesian3.fromDegrees(-80.541,28.485,330) : last;
+   v.camera.lookAt(target,new C.HeadingPitchRange(0,C.Math.toRadians(pitch),simulation?2050:1800));
+   v.camera.lookAtTransform(C.Matrix4.IDENTITY);
+ }
+ document.querySelector('#center').onclick=()=>focus(-35);
+ document.querySelector('#topview').onclick=()=>focus(-90);
+ document.querySelector('#world').onclick=()=>v.camera.flyHome(1);
+ const tiles=v.imageryLayers.get(0);
+ const toggle=document.querySelector('#imagery');
+ toggle.onclick=()=>{
+   tiles.show=!tiles.show;
+   toggle.textContent=tiles.show?'Imagery on':'Imagery off';
+   toggle.setAttribute('aria-pressed',String(tiles.show));
+   v.scene.requestRender();
+ };
+ async function update(){
+   try{
+     const res=await fetch('points',{cache:'no-store'});
+     if(!res.ok)throw Error();
+     const raw=await res.text();
+     if(raw===previous)return;
+     const {rows,simulated,future,pink}=JSON.parse(raw);
+     const changed=simulated!==simulation;
+     simulation=simulated;
+     legend.hidden=!simulated;
+     fitLine.show=simulated && pink.length>1 && future.length>1;
+     document.querySelector('#pinkKey').hidden=!fitLine.show;
+     if(fitLine.show)fitPoints=pink.map(([x,y,h])=>C.Cartesian3.fromDegrees(x,y,h+1));
+     forecast.show=simulated && future.length>1;
+     if(forecast.show)forecastPoints=future.map(([x,y,h])=>C.Cartesian3.fromDegrees(x,y,h+1));
+     marker.show=rows.length>0;
+     // The globe uses the default ellipsoid. Lift ground tracks just above
+     // it so they never need asynchronous ground clamping or imagery tiles.
+     if(changed)trail.polyline.arcType=simulated?C.ArcType.NONE:C.ArcType.GEODESIC;
+     trailPoints=rows.map(([x,y,h])=>C.Cartesian3.fromDegrees(x,y,simulated?Math.max(0,h)+1:1));
+     trail.show=trailPoints.length>1;
+     if(rows.length){
+       const first=!last || changed;
+       last=trailPoints.at(-1);
+       marker.position=last;
+       if(first)focus(-35);
+       const [x,y,h]=rows.at(-1);
+       label.textContent='';
+     }else{last=null;label.textContent='Waiting for telemetry…'}
+     previous=raw;
+     v.scene.requestRender();
+   }catch(e){previous=null;label.textContent='Track unavailable · Check ground station'}
+   finally{setTimeout(update,simulation && forecast.show ? 125 : 250)}
+ }
+ update();
+}
+start().catch(e=>{console.error(e);label.textContent='Globe unavailable · Select Ground track'});
+</script>
+
