@@ -38,7 +38,7 @@ def test_filters():
     t=np.arange(180.)
     y=np.sin(t/19)
     for f,(spec,_) in REG.items():
-        params={'auto':False,'cutoff':.1}
+        params={'auto':False,'cutoff':.1,'upper':.25}
         a=apply(f,t,y,params,1)[0]
         assert np.isfinite(a).all()
         if spec['causal']:

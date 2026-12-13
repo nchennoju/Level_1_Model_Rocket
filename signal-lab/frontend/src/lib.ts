@@ -10,7 +10,7 @@ export function visible(list:Channel[],text:string,aliases:Record<string,string>
 return list.filter(c=>(c.id+' '+c.kind+' '+(aliases[c.id]||'')).toLowerCase().includes(text.trim().toLowerCase()))}
 export async function api(path:string,body?:any,signal?:AbortSignal){
 const response=await fetch('/api/'+path,{method:body?'POST':'GET',body:body instanceof File?body:JSON.stringify(body),headers:body instanceof File?{}:{'Content-Type':'application/json'},signal})
-if(!response.ok)throw new Error((await response.text()).slice(0,300))
+if(!response.ok){const msg=await response.text();let body;try{body=JSON.parse(msg)}catch{}throw new Error(typeof body?.detail==='string'?body.detail:msg.slice(0,300))}
 return response.json()}
 export function download(content:string,name:string,type='application/json'){
 const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}

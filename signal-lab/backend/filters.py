@@ -182,3 +182,76 @@ def apply(key,t,y,config,dt):
     z,extra=REG[key][1](t,y,p,dt)
     z[~np.isfinite(y)]=np.nan
     return z,extra,p
+
+@njit(cache=True,nogil=True)
+def backward(t,a,q):
+    # RTS recursion. Do not carry information through a reacquisition reset.
+    for i in range(len(t)-2,-1,-1):
+        if np.isnan(a[i,0]) or a[i+1,10]:continue
+        dt=(t[i+1]-t[i])/60.
+        p,b,c=a[i,2],a[i,3],a[i,4]
+        u=p+2*b*dt+c*dt**2+q*dt**3/3
+        w=b+dt*c+q*dt**2/2
+        v=c+q*dt
+        det=u*v-w*w
+        if det<=0:continue
+        g=((p+dt*b)*v-b*w)/det
+        h=(b*u-(p+dt*b)*w)/det
+        k=((b+dt*c)*v-c*w)/det
+        l=(c*u-(b+dt*c)*w)/det
+        dx=a[i+1,0]-a[i,0]-a[i,1]*dt
+        dv=a[i+1,1]-a[i,1]
+        a[i,0]+=g*dx+h*dv
+        a[i,1]+=k*dx+l*dv
+        du,dw,dv=a[i+1,2]-u,a[i+1,3]-w,a[i+1,4]-v
+        a[i,2]+=g*g*du+2*g*h*dw+h*h*dv
+        a[i,3]+=g*k*du+(g*l+h*k)*dw+h*l*dv
+        a[i,4]+=k*k*du+2*k*l*dw+l*l*dv
+
+@register('rts','RTS smoother','#bc8df0',KF,False)
+def rts(t,y,p,dt):return state(t,y,p,True)
+
+@register('gaussian','Gaussian','#f6bc91',dict(width=param('Gaussian σ',2.,.05,1000,'samples')),False)
+def gaussian(t,y,p,dt):
+    from scipy.ndimage import gaussian_filter1d
+    return chunks(y,lambda a:gaussian_filter1d(a,p['width']))
+
+@njit(cache=True,nogil=True)
+def euro(t,y,mincut,beta,dc):
+    last=-1
+    delta=0.
+    z=y.copy()
+    x=0.
+    for i,v in enumerate(y):
+        if np.isnan(v):continue
+        if last<0:x=v
+        else:
+            d=t[i]-t[last]
+            if d>0:
+                delta+=((v-y[last])/d-delta)/(1+1/(2*np.pi*d*dc))
+                x+=(v-x)/(1+1/(2*np.pi*d*(mincut+beta*abs(delta))))
+        z[i]=x
+        last=i
+    return z
+
+@register('euro','One Euro','#e2ed85',dict(cutoff=CUT,beta=param('Speed coefficient',.1,0,1e6),derivative=param('Derivative cutoff',1.,1e-9,1e6,'Hz',True)))
+def one_euro(t,y,p,dt):return euro(t,y,p['cutoff'],p['beta'],p['derivative']),{}
+
+def design(key,p,dt):
+    if key=='low':return butter(p,dt)
+    if p['cutoff']>=.5/dt:raise ValueError('Cutoff must be below Nyquist')
+    if key=='notch':return signal.tf2sos(*signal.iirnotch(p['cutoff'],p['quality'],fs=1/dt))
+    if key=='high':return butter(p,dt,'highpass')
+    if not p['cutoff']<p['upper']<.5/dt:raise ValueError('Require cutoff < upper < Nyquist')
+    return signal.butter(p['order'],[p['cutoff'],p['upper']],fs=1/dt,btype='bandpass',output='sos')
+
+def configurable(key,name,color,params):
+    @register(key,name,color,dict(cutoff=CUT,**params,offline=param('Zero phase · offline',False)))
+    def run(t,y,p,dt):
+        sos=design(key,p,dt)
+        fn=signal.sosfiltfilt if p['offline'] else signal.sosfilt
+        return chunks(y,lambda a:fn(sos,a))
+
+configurable('high','High-pass','#c3a1fb',dict(order=ORDER))
+configurable('band','Band-pass','#75d6f8',dict(order=ORDER,upper=param('Upper',.006,1e-9,1e9,'Hz',True)))
+configurable('notch','Notch','#eab787',dict(quality=param('Quality factor',30.,.01,1e6)))

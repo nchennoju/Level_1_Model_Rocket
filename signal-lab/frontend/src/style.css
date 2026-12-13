@@ -86,3 +86,4 @@ tr:hover{background:#1b394c}
 @media(max-width:1150px){header{gap:7px}.read{padding-left:5px;font-size:12px}.read:nth-of-type(4){display:none}main{padding:0 4px 4px}.read small{font-size:9px}}
 @media(max-height:780px){header{height:52px}.console{max-height:14vh}}
 @media(max-width:830px){body{overflow:auto}}
+th{cursor:pointer} .tabs button{padding:12px 8px;font-size:12px} .tabs{scrollbar-width:thin} .tabs button:hover{color:var(--a)} section:fullscreen{padding:8px}

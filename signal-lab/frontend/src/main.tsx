@@ -5,9 +5,11 @@ import {type Meta,type Spec,type Config,initial,api,fmt,download} from './lib'
 import {Controls,Explorer,VarianceOptions} from './panels'
 import {Plot,Table} from './chart'
 import './style.css'
-const tabs=['Signal Comparison','Variance','Statistics','Data Table']
-const options={time:'s',cols:2,thickness:1.6,opacity:1,colors:{} as Record<string,string>,policy:'keep',column:''}
+const tabs=['Signal Comparison','Variance','Residuals','Frequency Analysis','Anomalies','Statistics','Data Table']
+const options={span:10,time:'s',cols:2,thickness:1.6,opacity:1,colors:{} as Record<string,string>,policy:'keep',column:''}
 function App(){
+const [bench,modify]=useState<any>({shape:'Sine',n:3000,hz:50,seed:42,amplitude:1,freq:1,noise:.12,spikes:false,drift:false,frozen:false,intermittent:false,missing:false,irregular:false})
+const [focus,pick]=useState<number>(),[kind,table]=useState('performance')
 const [meta,load]=useState<Meta|null>(null),[specs,registry]=useState<Spec[]>([]),[cfg,configure]=useState<Config>(initial)
 const [ids,set]=useState<string[]>([]),[tab,select]=useState(tabs[0]),[menu,open]=useState(''),[auto,toggle]=useState(false),[revision,rev]=useState(0)
 const [aliases,names]=useState<Record<string,string>>({}),[settings,style]=useState(options)
@@ -33,11 +35,11 @@ const r=await api('report');results(r);rev(v=>v+1)
 note('Processed '+selected.length+' elements · '+Object.entries(r.elapsed).map(([k,v])=>k+' '+Number(v).toFixed(1)+' ms').join(' · '))
 r.warnings.forEach((s:string)=>note('WARNING · '+s))
 })}
-async function importFile(f?:File){
-if(!f||busy)return
+async function importFile(f?:File,synthetic=false){
+if((!f&&!synthetic)||busy)return;open('');pick(undefined)
 let selected:string[]=[]
-await job('open?'+new URLSearchParams({name:f.name,policy:settings.policy,column:settings.column}),f,async()=>{
-const d:Meta=await api('meta');load(d);results(null);rev(0);names({});select(tabs[0])
+await job(synthetic?'bench':'open?'+new URLSearchParams({name:f!.name,policy:settings.policy,column:settings.column}),synthetic?bench:f,async()=>{
+const d:Meta=await api('meta');load(d);style(v=>({...v,span:d.median*12}));results(null);rev(0);names({});select(tabs[0])
 selected=[(d.channels.find(c=>c.kind==='Midpoint')||d.channels[0]).id];set(selected)
 note(d.name+' · '+d.rows+' rows · '+d.channels.length+' elements · '+d.timeUnit+' · '+d.gaps+' gaps (~'+d.estimatedLost+' missing) · '+d.invalid+' invalid · '+d.missing+' blank · '+d.duplicates+' duplicate ('+d.policy+') · '+d.reversals+' reversed')
 if(d.irregular)note('WARNING · irregular intervals · index-based smoothers assume equal spacing')
@@ -58,16 +60,25 @@ return <main onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();i
 <span className="status" title={busy}>{busy||(!meta?'Idle':report?'Ready':'Loaded')}</span>
 {busy&&<button title="Cancel" onClick={()=>api('cancel',{})}><Square/></button>}
 <input ref={file} hidden type="file" accept=".csv,.tsv,.txt" onChange={e=>{importFile(e.target.files?.[0]);e.target.value=''}}/>
+<button onClick={()=>pop('Test bench')}>Test bench</button>
 <button className="primary" disabled={!!busy} onClick={()=>file.current?.click()}><FolderOpen/> Open CSV</button>
 <button onClick={()=>pop('Export')}><Download/> Export</button><button title="Settings" onClick={()=>pop('Settings')}><Settings/></button></header>
 {menu&&<div className="pop"><h3>{menu}<button onClick={()=>open('')}>×</button></h3>
-{menu==='Export'?<>{revision>0&&['original','signals','variance'].map(k=><a key={k} href={'/api/export/'+k}>{k} CSV</a>)}
+{menu==='Test bench'?<>
+<label>Waveform<select value={bench.shape} onChange={e=>modify({...bench,shape:e.target.value})}>{['Sine','Constant','Step','Ramp','Polynomial'].map(s=><option key={s}>{s}</option>)}</select></label>
+{Object.entries(bench).slice(1).map(([key,v])=><label key={key}>{({n:'Samples',hz:'Sample rate (Hz)',freq:'Frequency (Hz)',noise:'Gaussian σ'} as any)[key]||key}
+{typeof v==='boolean'?<input type="checkbox" checked={v} onChange={()=>modify({...bench,[key]:!v})}/>:<input type="number" value={String(v)} step="any" onChange={e=>modify({...bench,[key]:+e.target.value})}/>}</label>)}
+<button className="primary" onClick={()=>importFile(undefined,true)}>Generate signal</button></>:menu==='Export'?<>{revision>0&&['original','signals','variance','performance','events','residuals'].map(k=><a key={k} href={'/api/export/'+k}>{k} CSV</a>)}
 <button onClick={()=>download(JSON.stringify({cfg,aliases,settings,ids,meta:meta?.info,report},null,2),'session.json')}>Session JSON</button></>:<>
 <label>Time units<select value={settings.time} onChange={e=>style({...settings,time:e.target.value})}>{['s','min','h'].map(t=><option key={t}>{t}</option>)}</select></label>
 <label>Grid columns<input type="number" min="1" max="6" value={settings.cols} onChange={e=>style({...settings,cols:Math.min(6,Math.max(1,+e.target.value))})}/></label>
 <label>Width<input type="range" min=".5" max="5" step=".1" value={settings.thickness} onChange={e=>style({...settings,thickness:+e.target.value})}/></label>
 <label>Opacity<input type="range" min=".1" max="1" step=".1" value={settings.opacity} onChange={e=>style({...settings,opacity:+e.target.value})}/></label>
 <label>Convert V to mV<input type="checkbox" checked={cfg.mv} onChange={()=>patch({mv:!cfg.mv})}/></label>
+<h3>Detection · apply to update</h3>
+<label>Threshold σ<input type="number" value={cfg.threshold??4} min={1} onChange={e=>patch({threshold:+e.target.value})}/></label>
+<label>Window (samples)<input type="number" value={cfg.detectWindow??15} min={3} onChange={e=>patch({detectWindow:+e.target.value})}/></label>
+{['Missing','Innovation','Hampel','Rolling Z','Step','Rate','Frozen','High variance','Invalid bounds'].map(k=><label key={k}>{k}<input type="checkbox" checked={!cfg.disabledDetectors?.includes(k)} onChange={e=>patch({disabledDetectors:e.target.checked?cfg.disabledDetectors.filter((x:string)=>x!==k):[...cfg.disabledDetectors||[],k]})}/></label>)}
 <h3>Next import</h3>
 <label>Time column<input placeholder="Detect" value={settings.column} onChange={e=>style({...settings,column:e.target.value})}/></label>
 <label>Duplicates<select value={settings.policy} onChange={e=>style({...settings,policy:e.target.value})}>{['keep','first','last','error'].map(t=><option key={t}>{t}</option>)}</select></label>
@@ -77,7 +88,9 @@ return <main onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();i
 <section><nav><button aria-label="Toggle explorer" onClick={()=>collapse(0)}><PanelLeft/></button><div className="tabs">{tabs.map(t=><button key={t} className={tab===t?'active':''} onClick={()=>select(t)}>{t}</button>)}</div><button aria-label="Toggle filters" onClick={()=>collapse(1)}><PanelRight/></button></nav>
 {!revision?<div className="empty"><FileSpreadsheet size={44}/><h2>Open a telemetry recording</h2><p>Drop a CSV here or browse local files.</p><button className="primary" onClick={()=>file.current?.click()}>Choose file</button></div>:
 <>{['Variance','Statistics'].includes(tab)&&<VarianceOptions {...{cfg,patch}}/>}
-{['Statistics','Data Table'].includes(tab)?<Table key={tab+revision} kind={tab==='Statistics'?'variance':'signals'} revision={revision}/>:<Plot key={tab} view={tab.split(' ')[0]} {...{revision,specs,settings,aliases}} error={note}/>}</>}
+{tab==='Statistics'&&<div className="toolbar"><button onClick={()=>table('performance')}>Filter performance</button><button onClick={()=>table('variance')}>Window statistics</button><small>Select a column to sort</small></div>}
+{['Statistics','Data Table'].includes(tab)?<Table key={tab+revision+kind} kind={tab==='Statistics'?kind:'signals'} revision={revision}/>:<Plot key={tab} view={tab.split(' ')[0]} {...{revision,specs,settings,aliases,focus}} error={note}/>}
+{tab==='Anomalies'&&<><div className="hint warn">Candidates for review · select a row to zoom · status reflects the Kalman gate</div><Table kind="events" revision={revision} pick={pick}/></>}</>}
 </section>
 {!!sizes[1]&&<>{split(1)}<div style={{width:sizes[1]}}><Controls {...{specs,cfg,patch,auto}} toggle={()=>toggle(!auto)} apply={()=>analyze()} busy={!!busy}/></div></>}
 </div>

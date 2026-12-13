@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import time
+from .advanced import metrics as performance,detect,EVENTS
 from .filters import apply,REG,estimate
 
 def reduce_pct(raw,filtered):
@@ -49,6 +50,8 @@ def build(ds,cfg,progress,cache=None):
     ids=list(dict.fromkeys(cfg['ids']))
     if not ids:raise ValueError('Select at least one element')
     output={}
+    events=[]
+    perf=[]
     warnings=[]
     elapsed={}
     for i,k in enumerate(ids):
@@ -60,6 +63,7 @@ def build(ds,cfg,progress,cache=None):
         metrics={}
         source=y
         valid=True
+        causal=True
         for f in cfg['filters']:
             if f not in REG:raise ValueError('Unknown algorithm')
             if not valid:break
@@ -78,7 +82,8 @@ def build(ds,cfg,progress,cache=None):
             duration=(time.perf_counter()-tick)*1000
             elapsed[f]=elapsed.get(f,0)+duration
             data[f]=z
-            metrics[f]=dict(ms=duration,extra=extra,params=p,causal=REG[f][0]['causal'] and not p.get('auto',False))
+            causal=(causal or not cfg.get('pipeline')) and REG[f][0]['causal'] and not p.get('auto',False) and not p.get('offline',False)
+            metrics[f]=dict(ms=duration,extra=extra,params=p,causal=causal)
             if cfg.get('pipeline'):source=z
         if cfg.get('pipeline') and not valid: warnings.append('Pipeline stopped at failed stage')
         width=float(cfg['window'])*60
@@ -92,7 +97,9 @@ def build(ds,cfg,progress,cache=None):
             base=stats['raw'].variance
             st['reduction_pct']=100*(1-st.variance/base.where(base>0))
         output[k]=dict(unit=unit,scale=scale,data=data,metrics=metrics,stats=stats)
-    return dict(series=output,warnings=warnings,elapsed=elapsed,config=cfg)
+        perf.extend(performance(ds,k,output[k]))
+        if cfg.get('detect',True):events.extend(detect(ds,k,output[k],cfg))
+    return dict(events=pd.DataFrame(events,columns=EVENTS).sort_values('elapsed_s'),performance=pd.DataFrame(perf),series=output,warnings=warnings,elapsed=elapsed,config=cfg)
 
 def frame(ds,result):
     for k,obj in result['series'].items():
@@ -102,6 +109,7 @@ def frame(ds,result):
 def samples(ds,result,start,end):
     out={ds.time_name:ds.stamps[start:end],'elapsed_s':ds.t[start:end]}
     for k,obj in result['series'].items():
+        if k in ds.truth:out[k+' | truth']=ds.truth[k][start:end]
         for f,values in obj['data'].items():
             prefix=k if f=='raw' and obj['scale']==1 else f"{k} | {f} [{obj['unit']}]"
             out[prefix]=values[start:end]

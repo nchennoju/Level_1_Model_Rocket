@@ -41,7 +41,7 @@ return <aside><h3><SlidersHorizontal/> Processing <b>{cfg.filters.length}</b></h
 const on=cfg.filters.includes(s.id),p=cfg.params[s.id]||{}
 return <div className="filter" key={s.id}>
 <div className="fhead"><input aria-label={s.name} type="checkbox" checked={on} onChange={()=>patch({filters:on?cfg.filters.filter(f=>f!==s.id):[...cfg.filters,s.id]})}/>
-<button onClick={()=>open({...expanded,[s.id]:!expanded[s.id]})}><i style={{background:s.color}}/>{s.name}<small title={s.causal?'Uses past measurements':'Uses future samples'}>{s.causal?'Causal':'Offline'}</small><ChevronRight size={13} style={{transform:expanded[s.id]?'rotate(90deg)':''}}/></button></div>
+<button onClick={()=>open({...expanded,[s.id]:!expanded[s.id]})}><i style={{background:s.color}}/>{s.name}<small title={s.causal?'Uses past measurements':'Uses future samples'}>{s.causal&&!p.offline&&(!(s.id==='kalman')||p.auto===false&&cfg.preset==='Custom')?'Causal':'Offline'}</small><ChevronRight size={13} style={{transform:expanded[s.id]?'rotate(90deg)':''}}/></button></div>
 {expanded[s.id]&&<div className="params">
 {['kalman','rts'].includes(s.id)&&<><label>Smoothing<select value={cfg.preset} onChange={e=>patch({preset:e.target.value})}>{['Custom','Responsive','Light','Moderate','Heavy','Extreme'].map(x=><option key={x}>{x}</option>)}</select></label>
 {((p.auto??true)||cfg.preset!=='Custom')&&<small>Offline noise calibration uses the full record. Turn it off for causal operation.</small>}</>}
