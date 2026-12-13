@@ -12,7 +12,7 @@ import numpy as np
 from .advanced import frequency
 from .cache import FilterCache
 from .bench import generate
-from .analysis import windows
+from .analysis import windows, tare_mean
 from scipy import signal
 from .dataset import read
 from .filters import REG
@@ -124,6 +124,15 @@ def run(cfg: dict):
     return job(lambda update: dict(result=build(ds, cfg, update, cache)))
 
 
+@app.post("/api/tare")
+def preview(body: dict):
+    ds = current()
+    try:
+        return {k: tare_mean(ds, k, body["interval"]) for k in body["ids"]}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get("/api/report")
 def report():
     ds, r = current(True)
@@ -143,7 +152,12 @@ def report():
                     reacquired=int(np.sum(ex.get("reacquired", 0))),
                 )
             )
-    return dict(diag=diag, warnings=r["warnings"], elapsed=r["elapsed"])
+    return dict(
+        tares={k: o["tare"] for k, o in r["series"].items() if o["tare"]},
+        diag=diag,
+        warnings=r["warnings"],
+        elapsed=r["elapsed"],
+    )
 
 
 def trace(k, f, u, x, y, **rest):
@@ -185,12 +199,14 @@ def chart(
         b = min(len(x), np.searchsorted(x, hi, "right") + 1) if hi >= 0 else len(x)
         ix = indices(y, a, b, n)
         stamps = ds.stamps[ix].tolist() if x is t else None
-        traces.append(trace(k, f, u, x[ix], y[ix], stamp=stamps, **extra))
+        traces.append(
+            trace(k, f, u, x[ix], y[ix], tared=bool(o["tare"]), stamp=stamps, **extra)
+        )
 
     for k, o in r["series"].items():
         unit = o["unit"]
         if view == "Signal" and k in ds.truth and detail == "signal":
-            add(k, "truth", unit, t, ds.truth[k])
+            add(k, "truth", unit, t, ds.truth[k] - o["offset"])
         if view == "Anomalies":
             add(k, "raw", unit, t, o["data"]["raw"])
             ev = r["events"]
@@ -211,7 +227,14 @@ def chart(
             and ds.meta[k].get("pair")
         ):
             for i, c in enumerate(ds.meta[k]["pair"]):
-                add(k, "bounds", unit, t, ds.x[c] * o["scale"], fill=bool(i))
+                add(
+                    k,
+                    "bounds",
+                    unit,
+                    t,
+                    (ds.x[c] - o["offset"]) * o["scale"],
+                    fill=bool(i),
+                )
         for f, v in o["data"].items():
             if view == "Frequency":
                 try:

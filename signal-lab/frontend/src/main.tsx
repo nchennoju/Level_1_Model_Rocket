@@ -142,6 +142,21 @@ function App() {
             .map(([k, v]) => k + " " + Number(v).toFixed(1) + " ms")
             .join(" · "),
       );
+      for (const [k, t] of Object.entries<any>(r.tares || {}))
+        note(
+          k +
+            " · tare " +
+            fmt(t.offset) +
+            " " +
+            t.unit +
+            " · " +
+            t.count +
+            " valid · " +
+            t.start +
+            " – " +
+            t.end +
+            " s",
+        );
       r.warnings.forEach((s: string) => note("WARNING · " + s));
     });
   }
@@ -149,6 +164,7 @@ function App() {
     if ((!f && !synthetic) || busy) return;
     open("");
     pick(undefined);
+    const fresh = { ...cfg, tares: {} };
     let selected: string[] = [];
     await job(
       synthetic
@@ -163,6 +179,7 @@ function App() {
       async () => {
         const d: Meta = await api("meta");
         load(d);
+        configure(fresh);
         style((v) => ({ ...v, span: d.median * 12 }));
         results(null);
         rev(0);
@@ -204,7 +221,7 @@ function App() {
     );
     if (selected.length) {
       if (session) await restore(session);
-      else await analyze(selected);
+      else await analyze(selected, fresh);
     }
   }
   useEffect(() => {
@@ -220,7 +237,11 @@ function App() {
     return () => clearTimeout(timer);
   }, [cfg, ids, auto, busy, dirty]);
   function save(session: boolean) {
-    const base = { format: "Signal Lab 1", cfg, settings };
+    const base = {
+      format: "Signal Lab 1",
+      cfg: session ? cfg : { ...cfg, tares: undefined },
+      settings,
+    };
     const payload = session
       ? {
           ...base,
@@ -241,6 +262,7 @@ function App() {
     );
   }
   async function restore(s: any) {
+    if (!s.ids) s.cfg = { ...s.cfg, tares: cfg.tares };
     configure(s.cfg);
     style({ ...options, ...s.settings });
     if (s.ids) {
@@ -719,6 +741,18 @@ function App() {
                 <Plot
                   key={tab}
                   view={tab.split(" ")[0]}
+                  tare={{
+                    ids,
+                    duration: meta?.duration || 0,
+                    busy: !!busy,
+                    windows: cfg.tares || {},
+                    active: report?.tares || {},
+                    apply: (tares) => {
+                      const next = { ...cfg, tares };
+                      configure(next);
+                      analyze(ids, next);
+                    },
+                  }}
                   {...{ revision, specs, settings, aliases, focus }}
                   error={note}
                 />

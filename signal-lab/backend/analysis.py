@@ -76,6 +76,25 @@ def indices(y, a, b, n):
     )
 
 
+def tare_mean(ds, k, interval):
+    start, end = map(float, interval)
+    if not 0 <= start <= end <= ds.t[-1]:
+        raise ValueError("Choose a tare window within the recording")
+    first = np.searchsorted(ds.t, start)
+    last = np.searchsorted(ds.t, end, side="right")
+    samples = ds.x[k][first:last]
+    valid = samples[np.isfinite(samples)]
+    if not valid.size:
+        raise ValueError(f"No valid samples in tare window for {k}")
+    return dict(
+        start=start,
+        end=end,
+        count=len(valid),
+        offset=float(np.mean(valid)),
+        unit=ds.meta[k]["unit"],
+    )
+
+
 def build(ds, cfg, progress, cache=None):
     ids = list(dict.fromkeys(cfg["ids"]))
     if not ids:
@@ -88,11 +107,15 @@ def build(ds, cfg, progress, cache=None):
     for i, k in enumerate(ids):
         progress(i / len(ids), "Processing " + k)
         scale = 0.001**-1 if cfg.get("mv") and ds.meta[k]["unit"] == "V" else 1
-        y = ds.x[k] * scale
+        interval = cfg.get("tares", {}).get(k)
+        tare = tare_mean(ds, k, interval) if interval is not None else None
+        offset = tare["offset"] if tare else 0.0
+        baseline = ds.x[k] - offset if tare else ds.x[k]
+        y = baseline * scale
         unit = "mV" if scale != 1 else ds.meta[k]["unit"]
         data = dict(raw=y)
         metrics = {}
-        source = ds.x[k]
+        source = baseline
         valid = True
         causal = True
         stages = []
@@ -125,6 +148,7 @@ def build(ds, cfg, progress, cache=None):
                 ds.info["policy"],
                 k,
                 scale,
+                offset,
                 tuple(stages if cfg.get("pipeline") else stages[-1:]),
             )
             tick = time.perf_counter()
@@ -159,6 +183,7 @@ def build(ds, cfg, progress, cache=None):
             data[f] = z * scale if scale != 1 else z
             causal = (
                 (causal or not cfg.get("pipeline"))
+                and not tare
                 and REG[f][0]["causal"]
                 and not p.get("auto", False)
                 and not p.get("offline", False)
@@ -190,7 +215,13 @@ def build(ds, cfg, progress, cache=None):
             base = stats["raw"].variance
             st["reduction_pct"] = 100 * (1 - st.variance / base.where(base > 0))
         output[k] = dict(
-            unit=unit, scale=scale, data=data, metrics=metrics, stats=stats
+            tare=tare,
+            offset=offset,
+            unit=unit,
+            scale=scale,
+            data=data,
+            metrics=metrics,
+            stats=stats,
         )
         perf.extend(performance(ds, k, output[k]))
         if cfg.get("detect", True):
@@ -221,11 +252,13 @@ def samples(ds, result, start, end):
     out = {ds.time_name: ds.stamps[start:end], "elapsed_s": ds.t[start:end]}
     for k, obj in result["series"].items():
         if k in ds.truth:
-            out[k + " | truth"] = ds.truth[k][start:end]
+            out[k + " | truth"] = ds.truth[k][start:end] - obj["offset"]
         for f, values in obj["data"].items():
             prefix = (
                 k if f == "raw" and obj["scale"] == 1 else f"{k} | {f} [{obj['unit']}]"
             )
+            if obj["tare"]:
+                prefix += " | tared"
             out[prefix] = values[start:end]
             if f != "raw":
                 out[prefix + " | residual"] = (

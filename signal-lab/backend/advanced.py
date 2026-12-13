@@ -19,6 +19,8 @@ def metrics(ds, k, o):
     data = o["data"]
     raw = data["raw"]
     truth = ds.truth.get(k)
+    if truth is not None:
+        truth = truth - o["offset"]
     for f, v in data.items():
         m = o["metrics"].get(f, {})
         ok = np.isfinite(v) & np.isfinite(raw)
@@ -57,8 +59,10 @@ def metrics(ds, k, o):
                 step90_s=None,
             )
             if ds.generator.get("shape") == "Step" and pk:
-                i = np.argmax(abs(truth) > 0)
-                found = np.flatnonzero(v[i:] / truth[-1] >= 0.9)
+                i = np.argmax(abs(ds.truth[k]) > 0)
+                found = np.flatnonzero(
+                    (v[i:] - truth[0]) / (truth[-1] - truth[0]) >= 0.9
+                )
                 if len(found):
                     item["step90_s"] = ds.t[i + found[0]] - ds.t[i]
         yield item
@@ -100,7 +104,11 @@ def detect(ds, k, o, cfg):
     kf = o["metrics"].get("kalman", {}).get("extra")
     if not kf or cfg.get("pipeline"):
         kf = apply(
-            "kalman", t, ds.x[k], cfg["params"].get("kalman", {}), ds.info["median"]
+            "kalman",
+            t,
+            ds.x[k] - o["offset"],
+            cfg["params"].get("kalman", {}),
+            ds.info["median"],
         )[1]
         kf["innovation"] *= o["scale"]
     masks = [

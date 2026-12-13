@@ -21,6 +21,12 @@ The launcher opens http://127.0.0.1:8794/ or prints a replacement address if the
 6. **Export** provides original selected columns, full-resolution analyzed samples with derived values and filter diagnostics, window statistics, residual summaries, performance, events and JSON. Chart buttons export PNG, SVG or an interactive standalone HTML snapshot of the plotted points. Snapshots can contain private data.
 7. For a recording, reopen the same CSV using the original time column and duplicate policy, then use **Settings → Load preset or session**. Sessions check the file hash and store settings, selected channels, aliases and the active tab. Synthetic sessions regenerate from their seed. Presets apply settings across recordings. Save session JSON for repeatability. Zoom, temporary trace visibility and panel dimensions are transient.
 
+## Tare a signal
+
+In Signal Comparison, open **Tare** and select one element or **All selected**. Drag horizontally across the plot to zoom to a baseline interval, or type the two elapsed times in seconds. Review the mean and valid count for each element and click **Apply tare**. The current filter settings and selections are applied at the same time. Use Fit to see the whole recording again. Choose individual elements to set different windows. **Clear tare** removes the offsets for the chosen targets.
+
+Each offset is the arithmetic mean of the original finite samples in the inclusive interval, with equal weight per sample even at irregular intervals. A window with no valid readings is rejected. The preview and diagnostics show source units. The offset is subtracted once before filtering and unit conversion. Tared results use offline calibration. Bounds and synthetic truth shift with their selected signal. The original CSV export remains unchanged. Sessions store the windows for repeatable analysis. Opening a new recording clears them.
+
 ## Numerical conventions
 
 * UTF-8 headers, delimited columns and numeric channels. Time may be ISO 8601 or numeric. Unlabelled numeric time defaults to seconds. Preserve timestamp text and subtract integer nanoseconds before converting to elapsed seconds. Sort stably for analysis. Keep duplicate rows by default, with first, last and error alternatives. Original CSV export retains source order and text values for selected columns, including the source pair of derived data.

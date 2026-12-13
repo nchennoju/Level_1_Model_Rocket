@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import { Tare, type TareOptions } from "./tare";
 import { Maximize, Scan } from "lucide-react";
 import { api, fmt, download } from "./lib";
 import type { Spec } from "./lib";
@@ -27,6 +28,7 @@ export function Plot({
   settings,
   error,
   focus,
+  tare,
 }: {
   view: string;
   revision: number;
@@ -35,7 +37,9 @@ export function Plot({
   settings: any;
   error: (msg: string) => void;
   focus?: number;
+  tare: TareOptions;
 }) {
+  const [taring, openTare] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const [lines, setLines] = useState<Trace[]>([]),
     [metric, measure] = useState("variance"),
@@ -271,6 +275,7 @@ export function Plot({
           const name =
             (t.peak ? "Peak " + fmt(t.peak) + " Hz · " : "") +
             (aliases[t.k] || t.k) +
+            (t.tared ? " · tared" : "") +
             " · " +
             (spec?.name || t.f);
           const base: any = {
@@ -380,6 +385,17 @@ export function Plot({
   return (
     <>
       <div className="toolbar">
+        {view === "Signal" && (
+          <button
+            className={taring ? "primary" : ""}
+            onClick={() => openTare(!taring)}
+          >
+            Tare
+            {Object.keys(tare.active).length
+              ? " · " + Object.keys(tare.active).length
+              : ""}
+          </button>
+        )}
         {freq && (
           <label title="Explicitly interpolate irregular intervals and missing rows onto a median-interval grid">
             <input
@@ -495,6 +511,7 @@ export function Plot({
           HTML
         </button>
       </div>
+      {taring && <Tare options={tare} range={range} />}
       {warning && <div className="hint warn">{warning}</div>}
       <div className="plotwrap">
         <div ref={ref} style={{ height: "100%" }} />
