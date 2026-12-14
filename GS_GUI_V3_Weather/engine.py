@@ -1,4 +1,4 @@
-"""Isolated OpenRocket 23.09 simulation worker. Input and output use local JSON."""
+"""Isolated OpenRocket 23.09 / 24.12 simulation worker. Input and output use local JSON."""
 
 import json, sys, os, math
 from recompute import serve, conditioned_run
@@ -12,15 +12,39 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / ".runtime"))
 
 
+def installation():
+    home = Path(os.getenv("OPENROCKET_HOME", r"C:\Program Files\OpenRocket").strip('"'))
+    if home.name.lower() == "jar" and home.is_dir():
+        home = home.parent
+    jars = (
+        home / "jar/OpenRocket-24.12.jar",
+        home / "OpenRocket-24.12.jar",
+        home / "OpenRocket.jar",
+        home / "jar/OpenRocket.jar",
+    )
+    jar = next((p for p in jars if p.is_file()), None)
+    if jar is None:
+        raise ValueError(
+            f"No OpenRocket 23.09 or 24.12 JAR found under {home}. "
+            "Set OPENROCKET_HOME to the installation directory."
+        )
+    runtimes = [home / "jre", home / "runtime", home / "jdk"]
+    if os.getenv("JAVA_HOME"):
+        runtimes.append(Path(os.environ["JAVA_HOME"].strip('"')))
+    for runtime in runtimes:
+        jvm = runtime / "bin/server/jvm.dll"
+        if jvm.is_file():
+            return jar, jvm
+    raise ValueError(
+        f"Found {jar.name} but no Java runtime under {home}. "
+        "Set JAVA_HOME to a 64-bit Java 17 directory containing bin/server/jvm.dll."
+    )
+
+
 def simulate(req):
     import jpype as jp
 
-    home = Path(os.getenv("OPENROCKET_HOME", r"C:\Program Files\OpenRocket"))
-    jar = home / "OpenRocket.jar"
-    if not jar.exists():
-        raise ValueError(
-            "Set OPENROCKET_HOME to the OpenRocket 23.09 installation folder."
-        )
+    jar, jvm = installation()
     env = environment(req["values"]) if req.get("values") else None
     design = read_design(req["path"])
     if design.fingerprint != req["fingerprint"]:
@@ -44,13 +68,20 @@ def simulate(req):
         copy = Path(folder) / "model.ork"
         copy.write_bytes(xml)
         jp.startJVM(
-            str(home / "jre/bin/server/jvm.dll"),
+            str(jvm),
             "-Djava.awt.headless=true",
             "--add-opens=java.base/java.lang=ALL-UNNAMED",
             classpath=[str(jar)],
         )
 
+        modern = jp.java.lang.ClassLoader.getSystemResource(
+            "info/openrocket/core/startup/Application.class"
+        ) is not None
+
         def cls(name):
+            if modern:
+                package = "swing" if name == "startup.GuiModule" else "core"
+                return jp.JClass(f"info.openrocket.{package}.{name}")
             return jp.JClass("net.sf.openrocket." + name)
 
         module = cls("startup.GuiModule")()

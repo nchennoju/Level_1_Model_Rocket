@@ -1,6 +1,13 @@
 # Mission Control V3 Weather
 
-Launch **Launch V3 Weather.cmd** on Windows. This sibling of V3 uses its own source, keeps the project read-only and opens ../Bounty.ork by default. The launcher prefers a local .venv and otherwise borrows the V2 Python interpreter. The local .runtime directory contains the bridge for that interpreter and is ignored by Git. The tested engine is the installed OpenRocket 23.09 Windows distribution with its bundled Java runtime. Set OPENROCKET_HOME for an alternate installation with the same layout and Java API.
+Launch **Launch V3 Weather.cmd** on Windows. This sibling of V3 uses its own source, keeps the project read-only and opens ../Bounty.ork by default. The launcher prefers a local .venv and otherwise borrows the V2 Python interpreter. The local .runtime directory contains the bridge for that interpreter and is ignored by Git. The worker supports OpenRocket 23.09 and 24.12. It checks `C:\Program Files\OpenRocket` by default. For a custom installation set OPENROCKET_HOME to the root folder containing the jar and Java runtime folders. For example, in Command Prompt:
+
+```cmd
+set "OPENROCKET_HOME=C:\Program Files\OpenRocket"
+"Launch V3 Weather.cmd"
+```
+
+The worker prefers jar/OpenRocket-24.12.jar over OpenRocket.jar. Keep the original filenames. If the installer does not bundle Java in jre, runtime or jdk, set JAVA_HOME to a 64-bit Java 17 folder containing bin/server/jvm.dll. Test coverage includes the standalone 24.12 release JAR on Java 17 and the 23.09 Windows installation.
 
 ## Workflow
 
