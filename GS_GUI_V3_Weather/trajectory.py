@@ -3,8 +3,9 @@
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSlider, QVBoxLayout, QWidget
 
+from globe import Globe
 from streaming import Track, decode
 
 GRAY = "#a6b2c2"
@@ -50,18 +51,17 @@ class Trajectory(QWidget):
         self.current = None
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("LOCAL 3D"))
+
         self.angle = QSlider(Qt.Horizontal)
         self.angle.setRange(-180, 180)
         self.angle.setValue(32)
-        top.addWidget(self.angle)
-        col.addLayout(top)
+
         self.space = pg.PlotWidget(background="#101f30")
         self.space.setAspectLocked(True)
         self.space.hideAxis("left")
         self.space.hideAxis("bottom")
-        col.addWidget(self.space)
+        self.globe = Globe(self.space, self.angle)
+        col.addWidget(self.globe)
         self.base = self.space.plot(pen=pg.mkPen(GRAY, width=2))
         self.day = self.space.plot(pen=pg.mkPen(GOLD, width=2))
         dotted = pg.mkPen(PINK, width=2.5, style=Qt.DashLine)
@@ -84,6 +84,7 @@ class Trajectory(QWidget):
         for item in (self.base, self.day, self.fit2, self.fit3, self.dot):
             item.clear()
         if not pair:
+            self.globe.present(None)
             if hasattr(self.space, "ground"):
                 self.space.ground.clear()
                 self.space.grid_key = None
@@ -127,9 +128,17 @@ class Trajectory(QWidget):
                     )
                 )
             )
-        if len(pair) == 1 or t >= ref["t"][-1] - 0.001:
-            return
-        pred = self.track.estimate(5, 20)
+        pred = (
+            self.track.estimate(5, 20)
+            if len(pair) > 1 and t < ref["t"][-1] - 0.001
+            else None
+        )
+        self.globe.present(
+            ref,
+            pair[0] if len(pair) > 1 else None,
+            marker=point,
+            pink=pred[1] if pred else None,
+        )
         if pred:
             self.fit2.setData(pred[0], pred[1][2])
             self.fit3.setData(*project(a, pred[1]))

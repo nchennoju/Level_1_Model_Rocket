@@ -41,6 +41,24 @@ def installation():
     )
 
 
+def rod_options(options, override):
+    """Translate UI elevation and heading to OpenRocket's radians."""
+    if override is not None:
+        elevation, heading = override["elevation"], override["heading"]
+        if not 30 <= elevation <= 90 or not 0 <= heading < 360:
+            raise ValueError("Invalid simulation rod elevation or heading.")
+        options.setLaunchIntoWind(False)
+        options.setLaunchRodAngle(math.radians(90 - elevation))
+        options.setLaunchRodDirection(math.radians(heading))
+    tilt = math.degrees(options.getLaunchRodAngle())
+    direction = math.degrees(options.getLaunchRodDirection())
+    return {
+        "elevation": 90 - abs(tilt),
+        "heading": (direction + (180 if tilt < 0 else 0)) % 360,
+        "into_wind": bool(options.getLaunchIntoWind()),
+    }
+
+
 def simulate(req):
     import jpype as jp
 
@@ -74,9 +92,12 @@ def simulate(req):
             classpath=[str(jar)],
         )
 
-        modern = jp.java.lang.ClassLoader.getSystemResource(
-            "info/openrocket/core/startup/Application.class"
-        ) is not None
+        modern = (
+            jp.java.lang.ClassLoader.getSystemResource(
+                "info/openrocket/core/startup/Application.class"
+            )
+            is not None
+        )
 
         def cls(name):
             if modern:
@@ -119,6 +140,7 @@ def simulate(req):
         options = s.getOptions()
 
         def run(sample=None):
+            rod = rod_options(options, req.get("rod"))
             options.setRandomSeed(12345)
             updated = None
             if sample is None:
@@ -133,6 +155,11 @@ def simulate(req):
                 raise ValueError("No valid altitude series")
             return dict(
                 updated=updated,
+                rod=rod,
+                site=[
+                    float(options.getLaunchLatitude()),
+                    float(options.getLaunchLongitude()),
+                ],
                 t=times,
                 h=heights,
                 x=list(map(float, branch.get(types.TYPE_POSITION_X))),

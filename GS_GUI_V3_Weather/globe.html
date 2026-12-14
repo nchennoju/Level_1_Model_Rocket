@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src blob: 'self'; img-src blob: data: 'self'; connect-src 'self' blob:; font-src data: 'self'">
+<link rel="icon" href="data:,"><title>V3 Earth</title>
+<style>
+html,body,#earth{height:100%;margin:0;overflow:hidden;background:#101f30;color:#c9dceb;font:12px 'Segoe UI',sans-serif}
+nav{position:absolute;inset:7px 6px auto;display:flex;gap:3px;flex-wrap:wrap}
+button,#info{color:#edf6ff;background:#0a1a2ae8;border:1px solid #476177;border-radius:4px;padding:5px 7px;font:12px 'Segoe UI'}
+button:hover,button.on{color:#62edd6;border-color:#62edd6;cursor:pointer}
+#info{position:absolute;left:6px;bottom:35px;pointer-events:none;max-width:90%}
+</style>
+<div id="earth"></div>
+<nav><button id="fit">Fit</button><button id="follow">Follow</button><button id="top">Top</button><button id="world">World</button><button id="grid" class="on">Grid</button></nav>
+<div id="info">Loading Cesium…</div>
+<script>
+const el=id=>document.getElementById(id);
+const base=document.baseURI;
+window.CESIUM_BASE_URL=base;
+window.stage='loading';
+function fail(){window.stage='failed'}
+const css=document.createElement('link');
+css.rel='stylesheet'; css.href=base+'Widgets/widgets.css';document.head.appendChild(css);
+const script=document.createElement('script');
+script.src=base+'Cesium.js';script.onerror=fail;
+script.onload=()=>boot().catch(err=>{console.error(String(err));fail()});
+document.head.appendChild(script);
+async function boot(){
+ const C=Cesium, V=C.Cartesian3;
+ let issue='Offline', grid=true;
+ const v=new C.Viewer('earth',{baseLayer:false,baseLayerPicker:false,animation:false,timeline:false,geocoder:false,homeButton:false,sceneModePicker:false,fullscreenButton:false,navigationHelpButton:false,infoBox:false,selectionIndicator:false,requestRenderMode:true,maximumRenderTimeChange:Infinity});
+ const scene=v.scene;
+ scene.renderError.addEventListener(fail);
+ scene.globe.enableLighting=false;
+ scene.globe.baseColor=C.Color.fromCssColorString('#183649');
+ scene.globe.maximumScreenSpaceError=2.5;
+ scene.globe.preloadSiblings=false;
+ const fallback=new C.UrlTemplateImageryProvider({url:base+'Assets/Textures/NaturalEarthII/{z}/{x}/{reverseY}.jpg',tilingScheme:new C.GeographicTilingScheme(),maximumLevel:2,credit:'Natural Earth'});
+ v.terrainProvider.errorEvent.addEventListener(e=>console.warn(e.message));
+ const layer=v.imageryLayers.addImageryProvider(fallback);
+ scene.preRender.addEventListener(()=>{
+   const high=v.camera.positionCartographic.height>75000;
+   layer.brightness=high?1:.55;
+   scene.skyAtmosphere.show=high;
+ });
+ let key='', origin, frame, last, target, size, following=false;
+ const lines=new Map();
+ function label(){
+   el('info').textContent=origin? [origin.map(n=>n.toFixed(4)+'°').join('  '),issue].filter(Boolean).join('  ·  '):'Waiting for site or GPS';
+ }
+
+ const marker=v.entities.add({show:false,point:{pixelSize:10,color:C.Color.WHITE,outlineColor:C.Color.BLACK,outlineWidth:2,disableDepthTestDistance:Infinity}});
+ const dots=scene.primitives.add(new C.PointPrimitiveCollection());
+ function line(name,pts,color,width,dashed=false){
+   if(!lines.has(name)){
+     const col=C.Color.fromCssColorString(color);
+     const data={pts:[]};
+     data.entity=v.entities.add({show:false,polyline:{
+       positions:new C.CallbackProperty(()=>data.pts,false),width,arcType:C.ArcType.NONE,
+       material:dashed?new C.PolylineDashMaterialProperty({color:col,dashLength:20}):col}});
+     lines.set(name,data);
+   }
+   const data=lines.get(name);data.pts=pts;data.entity.show=pts.length>1;
+ }
+ function point(p){
+   return C.Matrix4.multiplyByPoint(frame,new V(p[0],p[1],Math.max(0,p[2])+2),new V());
+ }
+ function stop(){following=false;el('follow').classList.remove('on')}
+ function focus(pitch=-28){
+   if(!target)return;
+   v.camera.cancelFlight();
+   v.camera.lookAt(target,new C.HeadingPitchRange(C.Math.toRadians(38),C.Math.toRadians(pitch),size*(pitch===-90?1.45:1)));
+   v.camera.lookAtTransform(C.Matrix4.IDENTITY);
+   scene.requestRender();
+ }
+ function drawGrid(){
+   const step=Math.max(5,Math.ceil(size/115)*5);
+   for(let i=-6;i<=6;i++){
+     const a=i*step,b=6*step;
+     line('row'+i,grid?[point([-b,a,0]),point([b,a,0])]:[],i?'#426d8080':'#8cc0c4bb',1);
+     line('col'+i,grid?[point([a,-b,0]),point([a,b,0])]:[],i?'#426d8080':'#8cc0c4bb',1);
+   }
+   issue=grid?step+' m grid':'Offline';label()
+ }
+ function updateBase(height){
+   frame=C.Transforms.eastNorthUpToFixedFrame(V.fromDegrees(origin[1],origin[0],height));
+   const nominal=last.gray.concat(last.yellow);
+   const sphere=C.BoundingSphere.fromPoints(nominal.map(point));
+   target=sphere.center;size=Math.max(180,sphere.radius*3.15*Math.max(1,scene.canvas.clientWidth/Math.max(1,scene.canvas.clientHeight)));
+   line('gray',last.gray.map(point),'#b2bfcc',3);
+   line('weather',last.yellow.map(point),'#ffd166',3);
+   drawGrid();focus();label();
+ }
+ function dynamic(){
+   const d=last;
+   let count=0;
+   for(const segment of d.blue)line('blue'+count++,segment.map(point),'#49c5ff',4);
+   for(const [name,obj] of lines)if(name.startsWith('blue')&&Number(name.slice(4))>=count)obj.entity.show=false;
+   line('pink',d.pink.map(point),'#ff77b5',4,true);
+   line('ring',d.ring.map(point),'#ff9acd',2);
+   const color=C.Color.fromCssColorString('#ff93ca').withAlpha(.62);
+   for(let i=0;i<d.cloud.length;i++){
+     const dot=i<dots.length?dots.get(i):dots.add({pixelSize:3,color});
+     dot.position=point(d.cloud[i]);dot.show=true;
+   }
+   for(let i=d.cloud.length;i<dots.length;i++)dots.get(i).show=false;
+   marker.show=!!d.marker;
+   if(d.marker){
+     const pos=point(d.marker);marker.position=pos;
+     if(following){
+       const range=Math.max(65,size*.7);
+       v.camera.lookAt(pos,new C.HeadingPitchRange(v.camera.heading,Math.min(-.05,v.camera.pitch),range));
+       v.camera.lookAtTransform(C.Matrix4.IDENTITY);
+     }
+   }
+   scene.requestRender();
+ }
+ el('grid').onclick=()=>{grid=!grid;el('grid').classList.toggle('on',grid);if(origin)drawGrid();scene.requestRender()};
+ el('fit').onclick=()=>{stop();focus()};
+ el('top').onclick=()=>{stop();focus(-90)};
+ el('world').onclick=()=>{stop();if(origin)v.camera.flyTo({destination:V.fromDegrees(origin[1],origin[0],11800000),duration:1})};
+ el('follow').onclick=()=>{following=!following;el('follow').classList.toggle('on',following);if(following&&origin){focus();dynamic()}};
+ window.draw=d=>{
+   if(!d){
+     key='';origin=null;last=null;target=null;stop();
+     for(const data of lines.values())data.entity.show=false;
+     marker.show=false;dots.removeAll();label();scene.requestRender();return;
+   }
+   if(key!==d.key){
+     key=d.key;origin=d.site;last=d;
+     updateBase(0);
+   }else Object.assign(last,d);
+   dynamic();
+ };
+ window.stage='ready';
+}
+</script>

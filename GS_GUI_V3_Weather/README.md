@@ -15,6 +15,10 @@ The worker prefers jar/OpenRocket-24.12.jar over OpenRocket.jar. Keep the origin
 2. In **Flight simulator**, choose **Motor** and **Run settings** independently. The motor list comes from the design. To add choices, save additional configurations in OpenRocket and reload. Choosing a row in **Saved simulations** selects its original pairing. With no saved runs, use **OpenRocket defaults**. Simulation extensions are unsupported.
 3. Leave **Compare weather** off for a local run without internet. Click **Run simulation** if automatic recomputation is off. The console runs the installed OpenRocket engine locally and displays a fresh result.
 
+## Simulation orientation
+
+Enable **Override launch rod** in Flight simulator to set elevation from the horizon (90° is vertical) and compass heading clockwise from north (0° N, 90° E, 180° S, 270° W). The controls accept tenths of a degree. The displayed limits reflect the software interface. These settings affect both simulated paths and their background reruns. Manual heading supersedes OpenRocket's automatic into-wind setting while enabled. Turn the override off to use the original configuration. The disabled readouts show the active run's values after a successful simulation, using the weather run when comparing. A new simulation does not alter a running overlay session. Start a new rehearsal to use changed settings.
+
 ## Optional weather comparison
 
 1. On Site weather enter decimal coordinates, select Project site or use the OS location service. Check the coordinates before Fetch weather. Project defaults may refer to a different place. Only weather coordinates and request parameters go to [Open-Meteo](https://open-meteo.com/en/docs). The rocket file stays local.
@@ -31,6 +35,14 @@ The two simulations use the same seed. A newly simulated baseline can differ fro
 
 The weather run takes surface pressure, temperature and 10 m wind speed and direction. The engine retains the project turbulence settings. The pressure-level profile is for viewing only. Dew point supplies vapor pressure with relative humidity as the fallback. Using virtual temperature approximates moist-air density in the dry-air engine, with no second humidity adjustment. Grid elevation, local wind variations and rapidly changing weather introduce uncertainty. One simulation is not a forecast confidence interval or launch authorization. Check the source and valid time. The UI reports OpenRocket warnings separately for both runs.
 
+## Offline Cesium Earth
+
+The center panel defaults to **3D Earth** after a simulation. Use Fit to frame the paths, Follow to follow the marker, Top for an overhead view, World for the entire globe and Grid to toggle the ground scale. Expand opens the map full screen. Press Esc to return. Drag to pan, wheel to zoom and Ctrl-drag to tilt. Select **Local 3D** to use the original plot without WebGL.
+
+Both reference curves share the active simulation site for comparison. The first valid GPS fix takes precedence in a telemetry session. The globe uses local east, north and relative height on a WGS84 ellipsoid, without terrain elevation. Natural Earth imagery is global and coarse. The local grid provides scale at close zoom. Older sessions lacking a site and GPS use the local plot. The globe uses no remote imagery, tokens or external map services. The separate optional weather fetch still requires a network connection.
+
+The local server binds to 127.0.0.1 on a random port and serves only the page and packaged assets. Overlay points are passed directly to the embedded web view. The included cesium-1.124.zip contains the browser build, textures and notices from cesium@1.124.0. See LICENSE.md and ThirdParty.json inside the archive. To reproduce the bundle, place the original npm tarball cesium-1.124.0.tgz in .runtime and run python bundle_earth.py. The script verifies the pinned SHA-512 before building. No installation step is needed for the globe.
+
 ## Live overlay
 
 Run Flight simulator first. If Compare weather is enabled, the weather run becomes the overlay reference. Changes to the simulator affect new sessions only.
@@ -39,7 +51,7 @@ Run Flight simulator first. If Compare weather is enabled, the weather run becom
 - **Open CSV / session** accepts CSV or a local JSON session. The first row is T+0. Trim pre-roll in CSV before importing. Pause, seek or use 1× through 10× playback. Seeking backward rebuilds history.
 - **Scan** lists serial ports. **Connect** listens for newline-delimited JSON at 115200 baud. The first valid packet starts the session. **Mark T+0** discards pre-roll and resets the origin. **Stop** disconnects. Save before replacing a session.
 - **Save session** writes the reference, normalized samples received so far, estimate settings and returned simulation frames. Files can include GPS coordinates. JSON replay uses recorded frames without starting Java. It does not restore raw serial bytes, invalid packets, individual parameter edits or the original .ork.
-- The chart shows relative altitude and selectable error, vertical speed or attitude. Drag the rotation slider to turn the local projection. It is a local east/north view, not a globe. GPS starts at the first valid fix. The receiver's legacy spd_mps field contains acceleration, so vertical speed comes from altitude changes.
+- The chart shows relative altitude and selectable error, vertical speed or attitude. Drag the rotation slider to turn the local projection. Select 3D Earth for the offline globe or Local 3D for the original projection. GPS starts at the first valid fix. The receiver's legacy spd_mps field contains acceleration, so vertical speed comes from altitude changes.
 
 CSV and serial rows require numeric ts or time in seconds and relative altitude in metres (alt_m_raw, alt_m or alt_rel_m). Timestamps must increase. Optional columns include roll, pitch, yaw, lat, lon, east_m, north_m, phase and event. Missing position hides the spatial estimate. Use explicit event names such as RECOVERY_DEVICE_DEPLOYMENT, DROGUE DEPLOYED, MAIN DEPLOYED or GROUND_HIT. The current RF24 receiver omits deployment and phase, so live status can remain Unknown. The model still uses its own deployment schedule.
 

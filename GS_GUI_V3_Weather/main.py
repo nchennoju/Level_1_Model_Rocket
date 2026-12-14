@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -728,6 +729,39 @@ class Console(QWidget):
             self.stop,
             self.start_live,
         )
+        self.override_rod = QCheckBox("Override launch rod")
+        self.override_rod.setToolTip(
+            "Applies to both simulation runs and their live reruns. The project file stays unchanged."
+        )
+        self.elevation = QDoubleSpinBox()
+        self.heading = QDoubleSpinBox()
+        for field, lo, hi, value in (
+            (self.elevation, 30, 90, 90),
+            (self.heading, 0, 359.9, 0),
+        ):
+            field.setDecimals(1)
+            field.setRange(lo, hi)
+            field.setValue(value)
+            field.setSuffix("°")
+            field.setKeyboardTracking(False)
+            field.setMinimumWidth(95)
+            field.valueChanged.connect(self.invalidate)
+        self.heading.setWrapping(True)
+        self.elevation.setAccessibleName("Elevation from horizon")
+        self.heading.setAccessibleName("Heading clockwise from north")
+        self.rod_info = label("Project settings", "section")
+        row(
+            layout,
+            self.override_rod,
+            label("ELEVATION FROM HORIZON"),
+            self.elevation,
+            label("HEADING"),
+            self.heading,
+            self.rod_info,
+            None,
+            label("90° vertical   ·   0° N   90° E   180° S   270° W"),
+        )
+        self.override_rod.toggled.connect(self.invalidate)
         self.context = label("", "caption", True)
         layout.addWidget(self.context)
         self.summary_day = cards(
@@ -797,6 +831,16 @@ class Console(QWidget):
         self.go.setEnabled(False)
         self.playback.reset()
         self.path_view.reset()
+        manual = self.override_rod.isChecked()
+        self.elevation.setEnabled(manual)
+        self.heading.setEnabled(manual)
+        rod = (
+            {"elevation": self.elevation.value(), "heading": self.heading.value()}
+            if manual
+            else None
+        )
+        self.rod_info.setText(self.bearing_label(rod) if manual else "Project settings")
+        self.attitude.preview_rod(rod)
         self.base.clear()
         self.day.clear()
         for value in self.summary_day:
@@ -830,6 +874,8 @@ class Console(QWidget):
             config=self.motor.currentData(),
             fingerprint=self.design.fingerprint,
         )
+        if rod:
+            basic["rod"] = rod
         if not self.compare.isChecked():
             self.request = basic
             self.context.setText(
@@ -878,6 +924,13 @@ class Console(QWidget):
         self.go.setEnabled(True)
         self.message.setText("Ready to compare. Saved results will stay unchanged.")
         self.tab_changed()
+
+    @staticmethod
+    def bearing_label(rod):
+        if rod["elevation"] == 90:
+            return "Vertical"
+        compass = "N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW".split()
+        return compass[round(rod["heading"] / 22.5) % 16]
 
     def start_rehearsal(self):
         self.tabs.setCurrentWidget(self.overlay)
@@ -944,6 +997,20 @@ class Console(QWidget):
             if day:
                 self.day.setData(day["t"], day["h"])
             result = day or ref
+            if not self.override_rod.isChecked() and result.get("rod"):
+                rod = result["rod"]
+                for field, key in (
+                    (self.elevation, "elevation"),
+                    (self.heading, "heading"),
+                ):
+                    field.blockSignals(True)
+                    field.setValue(round(rod[key], 1) % 360)
+                    field.blockSignals(False)
+                self.rod_info.setText(
+                    ("Into wind" if rod["into_wind"] else "Project")
+                    + " · "
+                    + self.bearing_label(rod)
+                )
             self.overlay.reference(
                 result,
                 self.file.text()
@@ -990,6 +1057,8 @@ class Console(QWidget):
 
     def closeEvent(self, event):
         self.overlay.halt()
+        self.overlay.globe.shutdown()
+        self.path_view.globe.shutdown()
         self.refresh.stop()
         self.cancel_request()
         proc = self.worker

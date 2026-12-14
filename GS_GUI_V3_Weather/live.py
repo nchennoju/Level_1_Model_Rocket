@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from attitude import Attitude
 from dispersion import align, clip_path, cloud, rehearsal
+from globe import Globe
 from rerun import Rerun
 from streaming import Track, decode, read_file
 from trajectory import GRAY, ground, xyz
@@ -253,7 +254,7 @@ class Live(QWidget):
         self.plan = QCheckBox("Top down")
         self.plan.toggled.connect(self.angle.setDisabled)
         self.plan.toggled.connect(self.redraw)
-        line(side, text("LOCAL 3D"), self.angle, self.plan)
+
         self.space = chart()
         self.space.setAspectLocked(True)
         self.space.hideAxis("left")
@@ -268,7 +269,8 @@ class Live(QWidget):
             symbolBrush=(255, 125, 184, 85),
         )
         self.circle = self.space.plot(pen=pg.mkPen("#ff9acd", width=1.7))
-        side.addWidget(self.space, 3)
+        self.globe = Globe(self.space, self.angle, self.plan)
+        side.addWidget(self.globe, 3)
         self.fix = text("No position")
         side.addWidget(self.fix)
         side.addWidget(text("EVENTS   /   ELAPSED SECONDS", "section"))
@@ -684,6 +686,7 @@ class Live(QWidget):
         self.space.ground.setVisible(not self.plan.isChecked())
         project(0, tr.xyz)
         if not tr.rows:
+            self.globe.present(tr.ref, base)
             self.attitude.telemetry(tr, True)
             self.metrics.setText("—")
             self.phase.setText("Awaiting telemetry")
@@ -732,12 +735,14 @@ class Live(QWidget):
         def broken(a):
             return np.insert(a, gaps, np.nan) if len(gaps) else a
 
+        marker = pink = footprint = dots = None
         self.primary[1].setData(broken(t), broken(h))
         project(1, (broken(x), broken(y), broken(h)))
         self.method.setText("—")
         if stale:
             self.fix.setText("Last received position   /   stale")
         if not stale:
+            marker = (x[-1], y[-1], h[-1])
             self.primary[3].setData(t[-1:], h[-1:])
             project(3, (x[-1:], y[-1:], h[-1:]))
             pred = self.prediction(tr, t[-1])
@@ -753,6 +758,8 @@ class Live(QWidget):
                         ring = center[:, None] + radius * np.array(
                             [np.cos(angle), np.sin(angle)]
                         )
+                        footprint = np.vstack((ring, np.full(ring.shape[1], height)))
+                        dots = np.vstack((points.T, np.full(len(points), height)))
                         for item, xy in ((self.scatter, points.T), (self.circle, ring)):
                             item.setData(
                                 *screen(np.vstack((xy, np.full(xy.shape[1], height))))
@@ -765,6 +772,17 @@ class Live(QWidget):
                         self.radius.setText(f"{where}  R90  {radius:.1f} m")
                 self.primary[2].setData(pred[0], pred[1][2])
                 project(2, pred[1])
+                pink = pred[1]
+        self.globe.present(
+            tr.ref,
+            base,
+            origin=tr.origin,
+            marker=marker,
+            blue=np.array([broken(x), broken(y), broken(h)]),
+            pink=pink,
+            ring=footprint,
+            cloud=dots,
+        )
         mode = self.view.currentIndex()
         self.lower.setLabel(
             "left",

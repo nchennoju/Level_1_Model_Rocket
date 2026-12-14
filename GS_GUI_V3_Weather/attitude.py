@@ -492,9 +492,16 @@ class Attitude(QWidget):
             self.mode = "Preview  ·  drag to orbit"
         self.update()
 
+    def preview_rod(self, rod=None):
+        self.show_state(0, "PRELAUNCH", 0)
+        if rod:
+            self.angles = (0, rod["elevation"], rod["heading"])
+            self.mode = "Rod  /  %.1f° elevation  ·  %05.1f°" % self.angles[1:]
+            self.update()
+
     def playback(self, curve, t):
         if t <= 0:
-            self.show_state(0, "PRELAUNCH", 0)
+            self.preview_rod(curve.get("rod"))
             return
         phase, when = "PRELAUNCH", 0
         for stamp, key, _ in curve.get("events", []):
@@ -509,6 +516,9 @@ class Attitude(QWidget):
             }.get(key)
             if state and phase != "LANDED":
                 phase, when = state, stamp
+        if phase == "PRELAUNCH":
+            self.preview_rod(curve.get("rod"))
+            return
         i = max(1, min(len(curve["t"]) - 1, np.searchsorted(curve["t"], t)))
         velocity = [curve[k][i] - curve[k][i - 1] for k in ("x", "y", "h")]
         self.show_state(t, phase, t - when, velocity=velocity)
