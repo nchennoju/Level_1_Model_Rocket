@@ -1,39 +1,42 @@
 """Mission Control V3 Weather."""
 
-from datetime import datetime, timezone
-import pyqtgraph as pg
 import json
-from pathlib import Path
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, QTimer, QProcess
+import pyqtgraph as pg
+from PySide6.QtCore import QProcess, Qt, QTimer, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtPositioning import QGeoPositionInfoSource
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QLineEdit,
-    QFileDialog,
+    QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QHeaderView,
-    QAbstractItemView,
-    QSplitter,
     QTabWidget,
-    QProgressBar,
-    QScrollArea,
-    QCheckBox,
+    QVBoxLayout,
+    QWidget,
 )
-from project import read_design
+
 import weather
-from playback import Playback
+from attitude import Attitude
 from live import Live
+from playback import Playback
+from project import read_design
+from trajectory import GOLD, GRAY, Trajectory
 
 HERE = Path(__file__).resolve().parent
 STYLE = """
@@ -258,6 +261,7 @@ class Console(QWidget):
             self.status.setText(f"Could not open project. {exc}")
             return
         self.design = design
+        self.attitude.project(design.xml)
         self.path = str(Path(path).resolve())
         self.reload_button.setEnabled(True)
         self.model.setText(design.name[:32])
@@ -709,6 +713,8 @@ class Console(QWidget):
         self.auto.setChecked(True)
         self.auto.toggled.connect(self.tab_changed)
         self.go = button("Run comparison", self.simulate, True)
+        self.start_live = button("Simulate live", self.start_rehearsal)
+        self.start_live.setEnabled(False)
         self.stop = button("Cancel", self.cancel_run)
         self.stop.setEnabled(False)
         row(
@@ -720,6 +726,7 @@ class Console(QWidget):
             self.auto,
             self.go,
             self.stop,
+            self.start_live,
         )
         self.context = label("", "caption", True)
         layout.addWidget(self.context)
@@ -739,16 +746,22 @@ class Console(QWidget):
         self.chart.showGrid(x=True, y=True, alpha=0.2)
         self.chart.addLegend(offset=(-15, 12), labelTextColor="#d3e7ff")
         self.base = self.chart.plot(
-            [], [], pen=pg.mkPen("#ffcf62", width=2), name="Project conditions"
+            [], [], pen=pg.mkPen(GRAY, width=2), name="OpenRocket"
         )
         self.day = self.chart.plot(
             [],
             [],
-            pen=pg.mkPen("#ff82bc", width=2.5, style=Qt.PenStyle.DashLine),
-            name="Weather prediction",
+            pen=pg.mkPen(GOLD, width=2.5),
+            name="Weather projection",
         )
-        layout.addWidget(self.chart, 1)
         self.playback = Playback(self.chart)
+        self.attitude = Attitude()
+        self.path_view = Trajectory(self.chart, self.playback, self.attitude)
+        views = QSplitter(Qt.Horizontal)
+        for panel in (self.chart, self.path_view, self.attitude):
+            views.addWidget(panel)
+        views.setSizes([580, 340, 320])
+        layout.addWidget(views, 1)
         layout.addWidget(self.playback)
         self.message = label("", "notice", True)
         layout.addWidget(self.message)
@@ -778,10 +791,12 @@ class Console(QWidget):
         self.stop.setEnabled(False)
 
     def invalidate(self):
+        self.start_live.setEnabled(False)
         self.overlay.reference()
         self.cancel_run()
         self.go.setEnabled(False)
         self.playback.reset()
+        self.path_view.reset()
         self.base.clear()
         self.day.clear()
         for value in self.summary_day:
@@ -864,6 +879,15 @@ class Console(QWidget):
         self.message.setText("Ready to compare. Saved results will stay unchanged.")
         self.tab_changed()
 
+    def start_rehearsal(self):
+        self.tabs.setCurrentWidget(self.overlay)
+        if self.overlay.port.isOpen():
+            self.overlay.notice.setText(
+                "Stop serial capture before starting a rehearsal."
+            )
+            return
+        self.overlay.demo()
+
     def simulate(self):
         if not self.request or self.worker:
             return
@@ -927,7 +951,10 @@ class Console(QWidget):
                 + " / "
                 + self.motor.currentText(),
                 self.request.copy(),
+                baseline=ref if day else None,
+                xml=self.design.xml,
             )
+            self.start_live.setEnabled(True)
             self.chart.enableAutoRange()
             for w, v in zip(
                 self.summary_day[1:],
@@ -940,6 +967,7 @@ class Console(QWidget):
             ):
                 w.setText(v)
             self.playback.reset((ref, day) if day else (ref,))
+            self.path_view.reset()
             warnings = [
                 prefix + warning
                 for prefix, items in [

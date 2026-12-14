@@ -1,7 +1,9 @@
 """Live overlay, rehearsal and local session replay."""
 
 import csv
+import hashlib
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -10,7 +12,9 @@ import pyqtgraph as pg
 from PySide6.QtCore import QIODevice, Qt, QTimer
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -23,8 +27,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from attitude import Attitude
+from dispersion import align, clip_path, cloud, rehearsal
 from rerun import Rerun
-from streaming import Track, decode, generated, read_file
+from streaming import Track, decode, read_file
+from trajectory import GRAY, ground, xyz
+from trajectory import project as project_path
 
 GOLD = "#ffd166"
 BLUE = "#49c5ff"
@@ -76,6 +84,7 @@ class Live(QWidget):
         self.engine = Rerun(self)
         self.request = None
         self.pending = None
+        self.pending_xml = None
         self.track = None
         self.source = ""
         self.queue = []
@@ -101,7 +110,7 @@ class Live(QWidget):
             "Run Flight simulator first, or open a saved overlay session.", "notice"
         )
         self.notice.setWordWrap(True)
-        self.rehearse = action("Rehearse", self.demo)
+        self.rehearse = action("Simulate live", self.demo)
         self.rehearse.setObjectName("primary")
         line(
             box,
@@ -131,7 +140,8 @@ class Live(QWidget):
             box,
             self.title,
             None,
-            text("Reference"),
+            text("OpenRocket"),
+            text("Weather"),
             text("Measured"),
             text("Estimate"),
             self.method,
@@ -141,10 +151,69 @@ class Live(QWidget):
             text("Ahead"),
             self.horizon,
         )
-        for n, c in enumerate((GOLD, BLUE, PINK), 2):
+        for n, c in enumerate((GRAY, GOLD, BLUE, PINK), 2):
             box.itemAt(box.count() - 1).layout().itemAt(n).widget().setStyleSheet(
                 "color:" + c
             )
+        self.seed = secrets.randbits(32)
+        self.correct = QCheckBox("Live correction")
+        self.correct.setChecked(True)
+        self.mc = QCheckBox("Monte Carlo")
+        self.mc.setChecked(True)
+        self.landing = QCheckBox("To ground")
+        self.landing.setToolTip(
+            "Extend the pink curve to the end of the available forecast."
+        )
+        self.landing.toggled.connect(self.horizon.setDisabled)
+
+        def parameter(default, unit, maximum, tip):
+            w = QDoubleSpinBox()
+            w.setRange(0, maximum)
+            w.setDecimals(1)
+            w.setSingleStep(0.5)
+            w.setValue(default)
+            w.setSuffix(unit)
+            w.setToolTip(tip)
+            w.valueChanged.connect(self.redraw)
+            return w
+
+        self.wind = parameter(
+            0.5,
+            " m/s",
+            30,
+            "Steady horizontal drift uncertainty per axis, one standard deviation",
+        )
+        self.gust = parameter(
+            1.5,
+            " m/s",
+            30,
+            "Horizontal gust variation per axis, one standard deviation",
+        )
+        self.tolerance = parameter(
+            5, " %", 50, "One standard deviation of remaining horizontal displacement"
+        )
+        self.radius = text("R90  —", "section")
+        self.radius.setToolTip(
+            "Radius containing 90% of 500 modeled scenarios. This is an illustrative spread, not a guarantee."
+        )
+        line(
+            box,
+            self.correct,
+            self.landing,
+            self.mc,
+            None,
+            text("Wind σ"),
+            self.wind,
+            text("Gust σ"),
+            self.gust,
+            text("Drift σ"),
+            self.tolerance,
+            None,
+            self.radius,
+        )
+        for field in (self.correct, self.mc, self.landing):
+            field.toggled.connect(self.redraw)
+        self.window.valueChanged.connect(self.changed_window)
         splitter = QSplitter(Qt.Horizontal)
         box.addWidget(splitter, 1)
         left = QWidget()
@@ -152,6 +221,7 @@ class Live(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         self.top = chart()
         self.top.setLabel("left", "Relative altitude", "m")
+        self.base_alt = self.top.plot(pen=pg.mkPen(GRAY, width=2))
         self.primary = layers(self.top)
         self.lower = chart()
         self.lower.setXLink(self.top)
@@ -180,12 +250,24 @@ class Live(QWidget):
         self.angle.setRange(-180, 180)
         self.angle.setValue(32)
         self.angle.valueChanged.connect(self.redraw)
-        line(side, text("LOCAL 3D   /   ROTATE"), self.angle)
+        self.plan = QCheckBox("Top down")
+        self.plan.toggled.connect(self.angle.setDisabled)
+        self.plan.toggled.connect(self.redraw)
+        line(side, text("LOCAL 3D"), self.angle, self.plan)
         self.space = chart()
         self.space.setAspectLocked(True)
         self.space.hideAxis("left")
         self.space.hideAxis("bottom")
+        self.base_map = self.space.plot(pen=pg.mkPen(GRAY, width=2))
         self.spatial = layers(self.space)
+        self.scatter = self.space.plot(
+            pen=None,
+            symbol="o",
+            symbolSize=3,
+            symbolPen=None,
+            symbolBrush=(255, 125, 184, 85),
+        )
+        self.circle = self.space.plot(pen=pg.mkPen("#ff9acd", width=1.7))
         side.addWidget(self.space, 3)
         self.fix = text("No position")
         side.addWidget(self.fix)
@@ -194,7 +276,9 @@ class Live(QWidget):
         self.log = QListWidget()
         side.addWidget(self.log, 1)
         splitter.addWidget(right)
-        splitter.setSizes([730, 390])
+        self.attitude = Attitude()
+        splitter.addWidget(self.attitude)
+        splitter.setSizes([560, 355, 305])
         self.play = action("Play", self.toggle)
         self.speed = QComboBox()
         self.speed.addItems(["1×", "2×", "5×", "10×"])
@@ -228,9 +312,14 @@ class Live(QWidget):
             [p.portName() for p in QSerialPortInfo.availablePorts()] or ["No ports"]
         )
 
-    def reference(self, ref=None, name="", request=None):
+    def reference(self, ref=None, name="", request=None, baseline=None, xml=None):
         self.request = request
+        self.pending_xml = xml
         self.pending = dict(ref, label=name) if ref else None
+        if xml and self.pending:
+            self.pending["model_hash"] = hashlib.sha256(xml).hexdigest()
+        if baseline is not None:
+            self.pending["baseline"] = baseline
         if self.track is None:
             self.title.setText(name if ref else "NO REFERENCE")
         if ref:
@@ -266,8 +355,13 @@ class Live(QWidget):
     def reset(self, ref, source):
         if ref is self.pending:
             self.session_request = self.request
+            self.attitude.project(self.pending_xml)
         elif not self.track or ref is not self.track.ref:
             self.session_request = None
+            same = self.pending_xml and hashlib.sha256(
+                self.pending_xml
+            ).hexdigest() == ref.get("model_hash")
+            self.attitude.project(self.pending_xml if same else None)
         self.engine.begin(self.session_request)
         self.frames = []
         self.track = Track(ref)
@@ -287,11 +381,31 @@ class Live(QWidget):
         self.fit()
         self.redraw()
 
+    def changed_window(self):
+        # Do not keep showing a result computed with the previous window.
+        self.engine.last = -1
+        self.redraw()
+
+    def options(self):
+        return dict(
+            seed=self.seed,
+            wind=self.wind.value(),
+            gust=self.gust.value(),
+            tolerance=self.tolerance.value(),
+        )
+
     def demo(self):
         if not self.pending:
             self.notice.setText("Run Flight simulator first.")
             return
-        self.start(self.pending, list(generated(self.pending)), "REHEARSAL")
+        if self.port.isOpen():
+            return
+        self.seed = secrets.randbits(32)
+        rows = list(rehearsal(self.pending, **self.options()))
+        self.start(self.pending, rows, "SIM LIVE")
+        self.notice.setText(
+            "Synthetic packets · New gusts each run · 500 drift scenarios · R90 is illustrative. Restart to apply input changes to the simulated flight."
+        )
 
     def start(self, ref, rows, source):
         self.halt()
@@ -300,6 +414,17 @@ class Live(QWidget):
         if source == "SESSION":
             self.window.setValue(ref["history"])
             self.horizon.setValue(ref["horizon"])
+            options = ref.get("dispersion", {})
+            self.seed = int(options.get("seed", 34))
+            for field, key, default in (
+                (self.wind, "wind", 0.5),
+                (self.gust, "gust", 1.5),
+                (self.tolerance, "tolerance", 5),
+            ):
+                field.setValue(float(options.get(key, default)))
+            self.landing.setChecked(bool(options.get("landing", False)))
+            self.correct.setChecked(bool(options.get("correct", True)))
+            self.mc.setChecked(bool(options.get("mc", True)))
         self.notice.setText(
             "Playback · first packet is T+0. Pink uses the reference and received samples only."
         )
@@ -345,6 +470,12 @@ class Live(QWidget):
                     "history": self.window.value(),
                     "horizon": self.horizon.value(),
                     "source": self.source,
+                    "dispersion": dict(
+                        **self.options(),
+                        landing=self.landing.isChecked(),
+                        correct=self.correct.isChecked(),
+                        mc=self.mc.isChecked(),
+                    ),
                 }
                 Path(path).write_text(json.dumps(doc, allow_nan=False), encoding="utf8")
                 self.notice.setText(
@@ -471,7 +602,10 @@ class Live(QWidget):
         self.redraw()
 
     def prediction(self, tr, t):
-        window, horizon = self.window.value(), self.horizon.value()
+        window, horizon = self.window.value(), float("inf")
+        if not self.correct.isChecked():
+            self.method.setText("OFF")
+            return None
         if tr.phase.upper() in ("LANDED", "GROUND_HIT", "SIMULATION_END"):
             return None
         self.engine.submit(tr, window)
@@ -490,12 +624,13 @@ class Live(QWidget):
             f = self.frames[-1]
             if (
                 tr.points[tr.start][0] <= f["sample"] <= t
+                and f.get("window", window) == window
                 and t - f["sample"] < 2
                 and f["t"][-1] > t
             ):
                 u = np.linspace(t, min(t + horizon, f["t"][-1]), 160)
                 path = np.array([np.interp(u, f["t"], f[k]) for k in ("x", "y", "h")])
-                path += np.array(tr.points[-1][1:])[:, None] - path[:, 0:1]
+                align(path, tr.points[-1][1:])
                 path[2] = np.maximum(0, path[2])
                 self.method.setText("OR  /  %.1fs" % (t - f["sample"]))
                 self.method.setToolTip("OpenRocket rerun · age in telemetry seconds")
@@ -512,19 +647,44 @@ class Live(QWidget):
         tr = self.track
         if tr is None:
             return
-        for curve in (*self.primary, *self.spatial, *self.channels):
+        self.radius.setText("R90  —")
+        for curve in (
+            *self.primary,
+            *self.spatial,
+            *self.channels,
+            self.scatter,
+            self.circle,
+        ):
             curve.clear()
+        base = tr.ref.get("baseline")
+        color = GOLD if base else GRAY
+        self.channels[1].setPen(
+            pg.mkPen(color if self.view.currentIndex() == 1 else GOLD, width=1.6)
+        )
+        self.primary[0].setPen(pg.mkPen(color, width=2))
+        self.spatial[0].setPen(pg.mkPen(color, width=2))
+        self.base_alt.clear()
+        self.base_map.clear()
         self.primary[0].setData(tr.t, tr.xyz[2])
-        angle = np.radians(self.angle.value())
 
-        def project(i, xyz):
-            x, y, h = xyz
-            u = x * np.cos(angle) - y * np.sin(angle)
-            v = 0.94 * h + 0.34 * (x * np.sin(angle) + y * np.cos(angle))
-            self.spatial[i].setData(u, v)
+        def screen(coords):
+            return (
+                coords[:2]
+                if self.plan.isChecked()
+                else project_path(self.angle.value(), coords)
+            )
 
+        def project(i, coords):
+            self.spatial[i].setData(*screen(coords))
+
+        if base:
+            self.base_alt.setData(base["t"], base["h"])
+            self.base_map.setData(*screen(xyz(base)))
+        ground(self.space, self.angle.value(), max(1, max(tr.ref["h"]) * 0.14))
+        self.space.ground.setVisible(not self.plan.isChecked())
         project(0, tr.xyz)
         if not tr.rows:
+            self.attitude.telemetry(tr, True)
             self.metrics.setText("—")
             self.phase.setText("Awaiting telemetry")
             self.fix.setText("No position")
@@ -553,6 +713,7 @@ class Live(QWidget):
                 or time.monotonic() - self.last > 2
             )
         ) or (self.queue and self.clock - t[-1] > 2)
+        self.attitude.telemetry(tr, stale)
         self.metrics.setText(f"T+{t[-1]:.2f} s    /    {h[-1]:.1f} m")
         self.phase.setText(
             {
@@ -581,6 +742,27 @@ class Live(QWidget):
             project(3, (x[-1:], y[-1:], h[-1:]))
             pred = self.prediction(tr, t[-1])
             if pred is not None:
+                if not self.landing.isChecked():
+                    pred = clip_path(pred, self.horizon.value())
+                if self.mc.isChecked():
+                    spread = cloud(pred, **self.options())
+                    if spread:
+                        points, center, radius = spread
+                        height = pred[1][2, -1]
+                        angle = np.linspace(0, 2 * np.pi, 120)
+                        ring = center[:, None] + radius * np.array(
+                            [np.cos(angle), np.sin(angle)]
+                        )
+                        for item, xy in ((self.scatter, points.T), (self.circle, ring)):
+                            item.setData(
+                                *screen(np.vstack((xy, np.full(xy.shape[1], height))))
+                            )
+                        where = (
+                            "Ground"
+                            if height <= 0.01
+                            else f"+{pred[0][-1] - t[-1]:.1f}s"
+                        )
+                        self.radius.setText(f"{where}  R90  {radius:.1f} m")
                 self.primary[2].setData(pred[0], pred[1][2])
                 project(2, pred[1])
         mode = self.view.currentIndex()

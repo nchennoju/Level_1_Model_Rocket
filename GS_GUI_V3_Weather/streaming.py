@@ -52,9 +52,21 @@ def read_file(path):
             rows = doc["samples"]
             ref = doc["reference"]
             validate(ref)
+            if "baseline" in ref:
+                validate(ref["baseline"])
             ref["history"] = int(doc.get("history", 5))
             ref["horizon"] = int(doc.get("horizon", 20))
             ref["frames"] = doc.get("frames", [])
+            options = doc.get("dispersion", {})
+            for key, limit in (
+                ("seed", 2**32),
+                ("gust", 30),
+                ("wind", 30),
+                ("tolerance", 50),
+            ):
+                if key in options and not 0 <= float(options[key]) <= limit:
+                    raise ValueError("Invalid simulation options")
+            ref["dispersion"] = options
             last = -1
             for frame in ref["frames"]:
                 validate(frame)
@@ -98,9 +110,9 @@ def validate(ref):
         raise ValueError("Invalid reference clock")
 
 
-def generated(ref):
+def generated(ref, seed=34):
     """Rehearsal source with delayed clock and independent sensor noise."""
-    rng = np.random.default_rng(34)
+    rng = np.random.default_rng(seed)
     events = iter(ref.get("events", []))
     event = next(events, None)
     phase = ""
@@ -268,7 +280,9 @@ class Track:
             return None
         dt = np.linspace(0, duration, 160)
         path = np.array([np.interp(now + rate * dt, self.t, v) for v in self.xyz])
-        path += a[-1, 1:, None] - path[:, 0:1]
+        from dispersion import align
+
+        align(path, a[-1, 1:])
         end = np.flatnonzero(path[2, 1:] <= 0)
         n = end[0] + 2 if len(end) else len(dt)
         path[2] = np.maximum(0, path[2])

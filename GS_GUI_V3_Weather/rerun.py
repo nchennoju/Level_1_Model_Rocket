@@ -70,6 +70,7 @@ class Rerun:
             self.busy = True
             self.last = sample["t"]
             self.deadline.start(20000)
+            self.sent_window = window
             self.send(sample)
 
     def receive(self):
@@ -81,6 +82,7 @@ class Rerun:
             self.deadline.stop()
             try:
                 result = json.loads(line.split(b"@@FRAME@@", 1)[1])
+                result["window"] = self.sent_window
                 self.reason = result.get("error", "")
                 self.frame = None if self.reason else result
             except ValueError:
