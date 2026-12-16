@@ -339,7 +339,7 @@ class Live(QWidget):
         side.addWidget(self.log, 1)
         splitter.addWidget(right)
         self.attitude = Attitude()
-        splitter.addWidget(self.attitude)
+        splitter.addWidget(self.attitude.panel())
         splitter.setSizes([560, 355, 305])
         self.play = action("Play", self.toggle)
         self.speed = QComboBox()
@@ -516,6 +516,7 @@ class Live(QWidget):
             self.horizon.setValue(ref["horizon"])
             options = ref.get("dispersion", {})
             self.altitude_mode.setCurrentIndex(options.get("altitude_mode", 0))
+            self.attitude.filter.setCurrentIndex(options.get("attitude_mode", 0))
             self.seed = int(options.get("seed", 34))
             for field, key, default in (
                 (self.wind, "wind", 0.5),
@@ -571,6 +572,7 @@ class Live(QWidget):
             "dispersion": dict(
                 **self.options(),
                 altitude_mode=self.altitude_mode.currentIndex(),
+                attitude_mode=self.attitude.filter.currentIndex(),
                 landing=self.landing.isChecked(),
                 correct=self.correct.isChecked(),
                 mc=self.mc.isChecked(),

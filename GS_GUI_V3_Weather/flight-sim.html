@@ -29,6 +29,7 @@ canvas{display:block;width:100%;height:100%}.stage{flex:1;position:relative;min-
 .controls{border-top:1px solid var(--line);padding:9px 12px;font-size:12px;color:#c2d2e4;flex-wrap:wrap}
 .controls select{padding:4px}.controls label{display:flex;align-items:center;gap:5px}.controls input[type=range]{width:70px;min-width:45px;flex:1}
 input{accent-color:var(--a);cursor:pointer}#ahead{accent-color:var(--p)}
+#attMode{padding:4px 6px;min-width:0;max-width:52%}
 #angles{text-align:center;font:12px Consolas,monospace;color:#bdd0e2;padding:6px}
 #wind{height:94px;border-top:1px solid var(--line)}
 footer{margin-top:12px;padding:12px 16px}.timeline{position:relative;flex:1;min-width:130px}
@@ -95,7 +96,7 @@ header{min-height:56px}.controls{padding:8px}.controls label{gap:3px}}
 </div>
 <div class="controls"><label>History <select id="historySec"><option>1</option><option>3</option><option selected>5</option><option>10</option><option>15</option><option>24</option></select>s</label>
 <label for="ahead">Preview</label><input id="ahead" type="range" min="0" max="24" step=".1" value="24"><output id="preview"></output><label><input type="checkbox" id="gusts" checked>Gusts</label></div></section>
-<section class="side att"><h2><b>03</b> Attitude <small class="push">Drag to orbit</small></h2><div class="stage"><canvas id="model" aria-label="Rotatable model rocket and attitude indicator"></canvas></div><div id="angles"></div><canvas id="wind" aria-label="Wind and gust vectors"></canvas></section></div>
+<section class="side att"><h2><b>03</b> Attitude <select class="push" id="attMode" aria-label="Attitude display" title="Visual only · Raw turns filtering off"><option value="raw">Raw</option><option value="smooth">Smoothed</option><option value="kalman">Kalman</option></select></h2><div class="stage"><canvas id="model" title="Drag to orbit · Double-click to reset" aria-label="Rotatable model rocket and attitude indicator"></canvas></div><div id="angles"></div><canvas id="wind" aria-label="Wind and gust vectors"></canvas></section></div>
 <footer><div class="row transport"><button id="play">▶ Play</button><button id="rewind" aria-label="Rewind">|◀</button><strong id="clock"></strong>
 <div class="timeline"><input type="range" id="time" min="0" max="24" step=".01" value="6" aria-label="Flight time"><div class="phases"><span>BOOST</span><span>COAST</span><span>PARACHUTE</span></div></div>
 <select id="rate" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div></footer>
@@ -108,7 +109,7 @@ header{min-height:56px}.controls{padding:8px}.controls label{gap:3px}}
 <label>Loss <input id="loss" type="range" min="0" max="40" value="3"><output id="lossOut"></output></label>
 <label id="truthLabel"><input id="truth" type="checkbox">Show truth</label>
 <button id="clean">Clean link</button><button id="defaults">Defaults</button><button id="export">Export CSV</button></div>
-<p>The built-in synthetic flight is the test signal. Altitude noise, slow barometer drift, GPS wander and burst losses are added at 10 Hz. Errors use received samples through the current time. The blue trace follows your altitude selection. Kalman + raw adds a gray trace. The pink fit uses raw packets. Mint dashes show the original test signal. Canopy swing is illustrative. The attitude instruments show the recorded demo angles.</p></details>
+<p>The built-in synthetic flight is the test signal. Altitude noise, slow barometer drift, GPS wander and burst losses are added at 10 Hz. Errors use received samples through the current time. The blue trace follows your altitude selection. Kalman + raw adds a gray trace. The pink fit uses raw packets. Mint dashes show the original test signal. Canopy swing is illustrative. The attitude selector changes the model, angle readout and horizon only. Raw turns smoothing off. Drag to orbit the model.</p></details>
 <div id="note"><span>V3 · Synthetic playback · Illustrative terrain and wind · Space to play</span><span>500 synthetic endpoints · Contours P50 / P90 / P95 · Illustrative only.</span></div>
 </main>
 <script>
@@ -386,12 +387,63 @@ function landscape(f){
  miniPlot(g,w,h,f.mc);
  let x=w-32,y=33;dot(g,x,y,21,'#071827bb');path(g,[[x+b*14,y-a*14],[x-a*4,y-b*4],[x+a*4,y+b*4]],mint,1,[],true);text(g,'N',x-b*10,y+a*10+3,'white',10,'center')
 }
-function attitude(r){
+// Display-only attitude. Keep the shortest quaternion arc across north.
+function orientationQuat([roll,pitch,yaw]){
+ const [r,p,y]=[roll*D/2,-pitch*D/2,-yaw*D/2];
+ const cr=cos(r),sr=sin(r),cp=cos(p),sp=sin(p),cy=cos(y),sy=sin(y);
+ return [cr*cp*cy+sr*sp*sy,sr*cp*cy-cr*sp*sy,cr*sp*cy+sr*cp*sy,cr*cp*sy-sr*sp*cy]
+}
+function orientationAngles([w,x,y,z],previous){
+ const s=clamp(2*(x*z-w*y),-1,1),pitch=Math.asin(s)/D;
+ let roll=atan2(2*(w*x+y*z),1-2*(x*x+y*y))/D,yaw=-atan2(2*(w*z+x*y),1-2*(y*y+z*z))/D;
+ if(Math.abs(s)>1-1e-12){yaw=previous[2];roll=2*atan2(x,w)/D+s*yaw}
+ const wrap=a=>a-360*Math.floor((a+180)/360);
+ const near=angles=>hypot(...angles.map((v,i)=>wrap(v-previous[i])));
+ const alt=[roll+180,180-pitch,yaw+180],base=[roll,pitch,yaw];
+ const best=near(alt)<near(base)?alt:base;
+ return [wrap(best[0]),wrap(best[1]),(best[2]+360)%360]
+}
+function bodyAngles(packet){
+ const angles=packet.raw.slice(4,7),elapsed=Math.max(0,packet.time-12);
+ const u=clamp(elapsed/.43,0,1);
+ angles[1]=mix(angles[1],packet.time>=24?4:83+11*sin(1.7*elapsed),u*u*(3-2*u));
+ return angles
+}
+function attitudeAngles(rx,mode,pose=packet=>packet.raw.slice(4,7)){
+ if(mode==='raw')return pose(rx.at(-1));
+ let q,angles,last=-Infinity,variance=1;
+ for(const packet of rx){
+   const dt=packet.time-last,raw=pose(packet),target=orientationQuat(raw);
+   last=packet.time;
+   if(dt>2||dt<=0){q=target;angles=raw;variance=1;continue}
+   let gain=-Math.expm1(-dt/.32);
+   if(mode==='kalman'){
+     // Isotropic rotational random walk, unit observation variance.
+     const predicted=variance+1.2*dt;
+     gain=predicted/(predicted+1);
+     variance=(1-gain)*predicted
+   }
+   const dot=q.reduce((sum,v,i)=>sum+v*target[i],0);
+   const angle=Math.acos(Math.min(1,Math.abs(dot)));
+   const a=angle>1e-6?sin((1-gain)*angle):1-gain;
+   const b=(angle>1e-6?sin(gain*angle):gain)*(dot<0?-1:1);
+   const mixed=q.map((v,i)=>a*v+b*target[i]),norm=hypot(...mixed);
+   q=mixed.map(v=>v/norm);
+   angles=orientationAngles(q,angles)
+ }
+ return angles
+}
+function attitude(f){
+ const r=f.cur.slice(),angles=attitudeAngles(f.rx,$('attMode').value);
+ r.splice(4,3,...angles);
  const [g,w,h]=context($('model')),elapsed=Math.max(0,t-12),landed=t>=24;
  const smooth=x=>{x=clamp(x,0,1);return x*x*(3-2*x)};
  const stretch=smooth(elapsed/.43),open=smooth((elapsed-.32)/.85);
  const size=mix(Math.min(w*.37,h*.36),Math.min(w*.29,h*.21),stretch);
- const pitch=mix(r[5],landed?4:83+11*sin(1.7*elapsed),stretch)*D,yaw=r[6]*D+rot,roll=r[4]*D;
+ const mode=$('attMode').value;
+ const swingPitch=mix(r[5],landed?4:83+11*sin(1.7*elapsed),stretch);
+ const pitch=(elapsed>0&&!landed&&mode!=='raw'?attitudeAngles(f.rx,mode,bodyAngles)[1]:swingPitch)*D;
+ const yaw=r[6]*D+rot,roll=r[4]*D;
  const cx=w*(landed?.39:.5-.035*stretch*sin(1.7*elapsed)),cy=h*(.46+.22*stretch);
  for(let j=1;j<=3;j++){g.strokeStyle='#243a4d';g.beginPath();g.ellipse(w/2,h*.5,w*.135*j,Math.min(h*.12,w*.06)*j,0,0,2*PI);g.stroke()}
  function point(x,y,z){
@@ -484,7 +536,7 @@ function render(){
  $('spread').textContent=f.mc?'R90 · '+f.mc.r90.toFixed(1)+' m':'R90 · —';
  options();
  document.querySelectorAll('.phases span').forEach((s,i)=>s.style.borderColor=t>=[0,4,12][i]?mint:'');
- traces(f);landscape(f);attitude(r)
+ traces(f);landscape(f);attitude(f)
 }
 let raf=0;
 function tick(now){
@@ -510,7 +562,7 @@ $('export').onclick=()=>{
  a.href=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/csv'}));
  a.download='flight-'+seed+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 };
-for(let id of ['ahead','historySec','gusts','bias','gust','drift','noise','gps','loss','truth','altMode'])$(id).oninput=render;
+for(let id of ['ahead','historySec','gusts','bias','gust','drift','noise','gps','loss','truth','altMode','attMode'])$(id).oninput=render;
 function setDetail(active){
  detail=active;
  document.querySelector('.center').classList.toggle('detail',detail);

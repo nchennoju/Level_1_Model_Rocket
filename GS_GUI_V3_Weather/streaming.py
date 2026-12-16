@@ -64,9 +64,10 @@ def read_session(doc):
     ref["horizon"] = int(doc.get("horizon", 20))
     ref["frames"] = doc.get("frames", [])
     options = doc.get("dispersion", {})
-    mode = options.get("altitude_mode", 0)
-    if type(mode) is not int or mode not in (0, 1, 2):
-        raise ValueError("Invalid altitude display mode")
+    for key in ("altitude_mode", "attitude_mode"):
+        mode = options.get(key, 0)
+        if type(mode) is not int or mode not in (0, 1, 2):
+            raise ValueError("Invalid display mode")
     for key, limit in (
         ("seed", 2**32),
         ("gust", 30),

@@ -107,6 +107,12 @@ $env:TEST_OPENROCKET = "1"
 ```
 
 The engine test needs the adjacent original Bounty.ork. It compares the file bytes before and after both runs. Use trusted model files. Simulation extensions are excluded. Each comparison runs in a separate worker with a temporary copy and a 60-second timeout.
+## Attitude display
+
+Use the dropdown above the model in **Flight simulator** or **Live overlay**. **Raw** (default) switches filtering off. **Smoothed** applies exponential quaternion interpolation with a 0.32 s time constant. **Kalman** uses a rotational random-walk model with a shared gain for the three angular errors. Both follow the shortest rotation and restart after gaps over two seconds. A change of orientation source also resets the filter.
+
+Only the visual orientation, its readout and the artificial horizon change. Filtered views can lag sudden rotations. Measured packets take priority. Path direction and canopy swing remain illustrations when no actual attitude is available. The attitude chart, recorded data, altitude setting, validation and forecast inputs remain unchanged. Mission plans store both selections. Live sessions store the overlay choice.
+
 ## Recovery playback and historical validation
 
 Deployment events in the simulation and received recovery markers in Live overlay start an illustrative line stretch, inflation, breathing and swing sequence. Orbit with the mouse. Recorded roll, pitch and yaw take precedence over the illustrated swing. The folded canopy at touchdown requires a reported landing after recovery. These visuals do not alter the flight model or estimate canopy forces.

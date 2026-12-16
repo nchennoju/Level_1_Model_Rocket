@@ -15,7 +15,9 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QHBoxLayout, QVBoxLayout, QWidget
+
+from orientation import Orientation, path_angles, swing
 
 CYAN = "#50e6ce"
 GOLD = "#ffd35a"
@@ -133,6 +135,14 @@ class Attitude(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumSize(190, 215)
+        self.filter = QComboBox()
+        self.filter.addItems(["Raw", "Smoothed", "Kalman"])
+        self.filter.setAccessibleName("Attitude display")
+        self.filter.setToolTip("Display only · Raw turns filtering off. Smoothed uses quaternion "
+                               "interpolation. Kalman adapts to the packet interval.")
+        self.filter.currentIndexChanged.connect(self.change_filter)
+        self._input = None
+        self._owner = None
         self.zoom = 1.0
         self.mode = "Preview"
         self.angles = None
@@ -144,6 +154,39 @@ class Attitude(QWidget):
         self.normals = None
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("Drag to orbit · Double-click to reset")
+
+    def panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        title = QLabel("ATTITUDE")
+        title.setObjectName("section")
+        row.addWidget(title)
+        row.addStretch()
+        row.addWidget(self.filter)
+        layout.addLayout(row)
+        layout.addWidget(self, 1)
+        return panel
+
+    def change_filter(self):
+        self._owner = None
+        if self._input is not None:
+            callback, obj, value = self._input
+            callback(obj, value)
+
+    def filtered(self, owner, count, sample):
+        # Cache by sample index, never by paint frame or playback speed.
+        mode = self.filter.currentIndex()
+        if not mode:
+            return self.angles
+        if owner is not self._owner:
+            self._owner = owner
+            self._history = []
+            self._filter = Orientation(mode)
+        for i in range(len(self._history), count):
+            self._history.append(self._filter.step(*sample(i)))
+        return self._history[count-1]
 
     def mousePressEvent(self, e):
         self.origin = e.position()
@@ -174,7 +217,8 @@ class Attitude(QWidget):
             qp.setPen(QColor(CYAN))
             qp.drawText(10, 18, self.phase)
             qp.setPen(QColor("#bbd0df"))
-            qp.drawText(QRectF(0, 4, self.width() - 10, 18), Qt.AlignRight, "ATTITUDE")
+            qp.drawText(QRectF(0, 4, self.width() - 10, 18), Qt.AlignRight,
+                        self.filter.currentText().upper())
         qp.end()
 
     @staticmethod
@@ -294,10 +338,6 @@ class Attitude(QWidget):
                 opening = smooth((t - .32) / .85)
                 if landed:
                     stretch = opening = 1.
-                elif not self.measured:
-                    pitch = 90 - (9 + 5*math.exp(-t/3))*math.sin(1.7*t)*stretch
-                    yaw = 85 + 18*math.sin(.65*t)
-                    roll = 15*math.sin(1.3*t)
             if self.phase in ("PRELAUNCH", "BOOST"):
                 cy = (h - 22) * 0.42
                 size = min(w * 0.29, (h - 22) * 0.345)
@@ -383,6 +423,9 @@ class Attitude(QWidget):
         qp.save()
         qp.setClipRect(QRectF(0, h + 10, w, hh))
         qp.translate(w / 2, h + 10 + hh / 2)
+        # Fold equivalent over-vertical pitch into the horizon range.
+        if abs(pitch) > 90:
+            pitch = math.copysign(180-abs(pitch), pitch)
         qp.rotate(-roll)
         qp.translate(0, min(90, max(-90, pitch)) * hh / 180)
         qp.fillRect(QRectF(-w, -2 * hh - w, 2 * w, 2 * hh + w), QColor("#326999"))
@@ -483,6 +526,7 @@ class Attitude(QWidget):
         self.update()
 
     def show_state(self, t, phase, elapsed, angles=None, velocity=None, recovered=False):
+        self._input = None
         self.measured = False
         self.recovered = recovered
         self.phase = phase
@@ -499,14 +543,10 @@ class Attitude(QWidget):
             and phase not in ("PRELAUNCH", "LANDED", "PARACHUTE")
         ):
             x, y, z = velocity
-            self.angles = (
-                0,
-                math.degrees(math.atan2(z, math.hypot(x, y))),
-                math.degrees(math.atan2(x, y)),
-            )
+            self.angles = path_angles(x, y, z)
             self.mode = "Path orientation  ·  illustrative"
         else:
-            self.angles = (0, 82 if phase == "PARACHUTE" else 90, 0)
+            self.angles = swing(max(0, elapsed)) if phase == "PARACHUTE" else (0, 90, 0)
             self.mode = "Preview  ·  drag to orbit"
             if phase == "PARACHUTE":
                 step = "Line stretch" if elapsed < .32 else "Inflating" if elapsed < 1.17 else "Under canopy"
@@ -547,9 +587,33 @@ class Attitude(QWidget):
         i = max(1, min(len(curve["t"]) - 1, np.searchsorted(curve["t"], t)))
         velocity = [curve[k][i] - curve[k][i - 1] for k in ("x", "y", "h")]
         self.show_state(t, phase, t - when, velocity=velocity, recovered=deployed)
+        self._input = (self.playback, curve, t)
+        if phase in ("LANDED", "ENDED"):
+            return
+
+        def pose(j):
+            time = curve["t"][j]
+            if not j:
+                return time, (0, 90, 0), "pad"
+            delta = [curve[k][j] - curve[k][j-1] for k in ("x", "y", "h")]
+            return time, path_angles(*delta), "path"
+
+        if phase == "PARACHUTE" and self.filter.currentIndex():
+            # The canopy is animated independently of the simulator output rate.
+            start = max(0, t - when)
+            if getattr(self, "_deployment", None) != when:
+                self._deployment = when
+                self._owner = None
+            self.angles = self.filtered(curve, int(start*30)+1,
+                                        lambda j: (j/30, swing(j/30), "canopy"))
+        else:
+            if getattr(self, "_deployment", None) is not None:
+                self._owner = self._deployment = None
+            self.angles = self.filtered(curve, i+1, pose)
 
     def telemetry(self, tr, stale):
         if not tr.rows or stale:
+            self._input = None
             self.angles = None
             self.update()
             return
@@ -584,3 +648,23 @@ class Attitude(QWidget):
             velocity,
             recovered=tr.recovery is not None,
         )
+        self._input = (self.telemetry, tr, stale)
+        if not self.measured and phase in ("PRELAUNCH", "LANDED", "ENDED"):
+            return
+
+        def pose(i):
+            time = tr.points[i][0]
+            values = tuple(tr.rows[i][key] for key in ("roll", "pitch", "yaw"))
+            if None not in values:
+                return time, values, "measured"
+            if tr.recovery is not None and time >= tr.recovery:
+                return time, swing(time - tr.recovery), "canopy"
+            if i and time - tr.points[i-1][0] <= 2:
+                delta = np.subtract(tr.points[i][1:], tr.points[i-1][1:])
+                if np.isfinite(delta).all():
+                    return time, path_angles(*delta), "path"
+            return time, (0, 90, 0), "preview"
+
+        self.angles = self.filtered(tr, len(tr.rows), pose)
+        if self.measured:
+            self.mode = "Measured  /  R %.0f°   P %.0f°   Y %.0f°" % self.angles

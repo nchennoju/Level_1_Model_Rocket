@@ -78,9 +78,10 @@ def check_view(v):
     from instruments_sim import profile
 
     profile(v.get('sensors'))
-    mode = v.get("altitude_mode", 0)
-    if type(mode) is not int or mode not in (0, 1, 2):
-        raise ValueError("Invalid altitude display mode")
+    for key in ("altitude_mode", "attitude_mode", "sim_attitude_mode"):
+        mode = v.get(key, 0)
+        if type(mode) is not int or mode not in (0, 1, 2):
+            raise ValueError("Invalid display mode")
     for key, hi in {
         "map": 1,
         "liveMap": 1,

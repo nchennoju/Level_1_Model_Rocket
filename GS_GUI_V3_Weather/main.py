@@ -836,7 +836,7 @@ class Console(QWidget):
         self.attitude = Attitude()
         self.path_view = Trajectory(self.chart, self.playback, self.attitude)
         views = QSplitter(Qt.Horizontal)
-        for panel in (self.chart, self.path_view, self.attitude):
+        for panel in (self.chart, self.path_view, self.attitude.panel()):
             views.addWidget(panel)
         views.setSizes([580, 340, 320])
         layout.addWidget(views, 1)

@@ -184,6 +184,8 @@ class Library(QWidget):
             plan=o.plan.isChecked(),
             channel=o.view.currentIndex(),
             altitude_mode=o.altitude_mode.currentIndex(),
+            attitude_mode=o.attitude.filter.currentIndex(),
+            sim_attitude_mode=w.attitude.filter.currentIndex(),
             angle=w.path_view.angle.value(),
             liveAngle=o.angle.value(),
             speed=o.speed.currentIndex(),
@@ -216,6 +218,8 @@ class Library(QWidget):
         ):
             field.setValue(int(v[key]))
         o.altitude_mode.setCurrentIndex(v.get("altitude_mode", 0))
+        o.attitude.filter.setCurrentIndex(v.get("attitude_mode", 0))
+        w.attitude.filter.setCurrentIndex(v.get("sim_attitude_mode", 0))
         o.restore_sensors(v.get("sensors"))
         for field, key in (
             (o.wind, "wind"),
