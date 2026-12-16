@@ -138,6 +138,7 @@ class Attitude(QWidget):
         self.angles = None
         self.demo_time = None
         self.phase = ""
+        self.measured = self.recovered = False
         self.orbit, self.elevation = 22.0, 18.0
         self.mesh = self._model_mesh()
         self.normals = None
@@ -221,61 +222,57 @@ class Attitude(QWidget):
         qp.restore()
 
     @staticmethod
-    def _canopy(qp, transform, cx, cy, size, h, w, elapsed, opening, az):
-        # Draw the illustrative canopy in the upper part of the attitude display.
-        if opening <= 0:
-            return
+    def _canopy(qp, camera, attach, scale, elapsed, stretch, opening, landed):
+        """Render a segmented fabric dome in the same camera as the payload."""
+        t = elapsed
+        sway = np.array([.12 * math.sin(1.7*t), .07 * math.sin(2.1*t), 1.])
+        sway /= np.linalg.norm(sway)
+        center = sway * (scale * .93 * stretch)
+        radius = scale * (.075 + .925 * opening) * (1 + .022 * math.sin(3.4*t))
+        rise = scale * (.34 + .42 * opening)
+        if landed:
+            center = scale * np.array([.87, .25, -.09])
+            radius, rise = .49 * scale, .13 * scale
+        # Vented apex, scalloped skirt and bowed gores. Sort faces by camera depth.
+        seams = 14
+        a = np.linspace(0, math.tau, seams * 4 + 1) + .19 * t
+        u = np.linspace(.085, math.pi / 2, 9)[:, None]
+        bow = np.sin(np.arange(len(a)) * math.pi / 4)**2
+        r = radius * np.sin(u) * (1 + .035 * bow)
+        z = rise * np.cos(u) - .07 * radius * bow * np.sin(u)**5
+        if landed:
+            z += .07 * scale * np.sin(5*a) * np.sin(u)
+        mesh = np.stack((r * np.cos(a), r * np.sin(a), z), axis=-1)
+        if not landed:
+            mesh[:, :, 2] -= mesh[:, :, :2] @ sway[:2]
+        pts = (mesh + center) @ camera.T
+        pts[:, :, :2] += attach
         qp.save()
-        attach = QPointF(
-            cx + size * transform[0, 0] * 0.12, cy + size * transform[1, 0] * 0.12
-        )
-        radius = min(w * 0.30, h * 0.27) * (0.13 + 0.87 * opening)
-        sway = math.sin(elapsed * 1.8) * math.cos(az)
-        x = cx + radius * 0.16 * sway
-        y = cy + (h * 0.32 - cy) * opening
-        qp.setPen(QPen(QColor(209, 231, 245, 190), 1))
-        for f in (-1, -0.74, -0.4, 0, 0.4, 0.74, 1):
-            qp.drawLine(
-                attach, QPointF(x + radius * f, y + radius * 0.09 * (1 - f * f))
-            )
-        qp.translate(x, y)
-        # Seven bowed panels with curved seams, alternating fabric and highlights.
-        for i in range(7):
-            u, v = -1 + 2 * i / 7, -1 + 2 * (i + 1) / 7
-            path = QPainterPath(QPointF(0, -radius * 0.75))
-            path.cubicTo(
-                radius * 0.72 * u,
-                -radius * 0.75,
-                radius * u,
-                -radius * 0.34,
-                radius * u,
-                radius * 0.09 * (1 - u * u),
-            )
-            path.quadTo(
-                radius * (u + v) / 2,
-                radius * (0.02 - 0.09 * ((u + v) / 2) ** 2),
-                radius * v,
-                radius * 0.09 * (1 - v * v),
-            )
-            path.cubicTo(
-                radius * v,
-                -radius * 0.34,
-                radius * 0.72 * v,
-                -radius * 0.75,
-                0,
-                -radius * 0.75,
-            )
-            gradient = QLinearGradient(0, -radius * 0.75, 0, radius * 0.12)
-            colors = (
-                ("#ffc268", "#ff5d2b", "#aa2824")
-                if i % 2 == 0
-                else ("#ffffff", "#e6effb", "#91a8c2")
-            )
-            for pos, col in zip((0, 0.56, 1), colors):
-                gradient.setColorAt(pos, QColor(col))
-            qp.setPen(QPen(QColor(46, 42, 47, 115), 0.8))
-            qp.setBrush(gradient)
-            qp.drawPath(path)
+        qp.setPen(QPen(QColor(206, 230, 245, 150), .85))
+        for x, y, _ in pts[-1, ::4]:
+            cord = QPainterPath(QPointF(*attach))
+            cord.quadTo((attach[0]+x)/2, (attach[1]+y)/2 +
+                        scale * (.24 if landed else .13*(1-stretch)), x, y)
+            qp.drawPath(cord)
+        faces = np.stack((pts[:-1,:-1], pts[:-1,1:], pts[1:,1:], pts[1:,:-1]), axis=2)
+        faces = faces.reshape(-1, 4, 3)
+        normals = np.cross(faces[:,3]-faces[:,0], faces[:,1]-faces[:,0])
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
+        normals[normals[:, 2] < 0] *= -1
+        shade = .56 + .55 * np.maximum(0, normals @ [-.4, -.7, .58])
+        fabric = np.where(((np.arange(len(faces)) // 4) % 2)[:,None],
+                          [232, 242, 255], [255, 101, 36])
+        colors = np.clip(fabric * shade[:,None], 0, 255).astype(int).tolist()
+        for i in np.argsort(faces[:,:,2].mean(axis=1)):
+            col = QColor(*colors[i])
+            qp.setPen(QPen(col, .9))
+            qp.setBrush(col)
+            qp.drawPolygon(QPolygonF([QPointF(x,y) for x,y,_ in faces[i]]))
+        qp.setBrush(Qt.NoBrush)
+        qp.setPen(QPen(QColor(40, 50, 68, 128), .75))
+        for panel in pts.transpose(1,0,2)[::4]:
+            if panel[-1,2] >= pts[-1,:,2].mean():
+                qp.drawPolyline(QPolygonF([QPointF(x,y) for x,y,_ in panel]))
         qp.restore()
 
     def draw(self, qp, roll, pitch, yaw):
@@ -284,11 +281,23 @@ class Attitude(QWidget):
         size = min(w * 0.40, (h - 22) * 0.46)
         # Use the playback clock, including on pause, reverse seeks and frame skips.
         t = self.demo_time
-        opening = 0.0
+        recovery = self.phase == "PARACHUTE"
+        landed = self.phase == "LANDED" and self.recovered
+        stretch = opening = 0.
         if t is not None:
-            if self.phase == "PARACHUTE":
-                u = min(1.0, max(0.0, (t) / 0.95))
-                opening = u * u * (3 - 2 * u)
+            if recovery or landed:
+                def smooth(u):
+                    u = min(1., max(0., u))
+                    return u*u*(3 - 2*u)
+
+                stretch = smooth(t / .43)
+                opening = smooth((t - .32) / .85)
+                if landed:
+                    stretch = opening = 1.
+                elif not self.measured:
+                    pitch = 90 - (9 + 5*math.exp(-t/3))*math.sin(1.7*t)*stretch
+                    yaw = 85 + 18*math.sin(.65*t)
+                    roll = 15*math.sin(1.3*t)
             if self.phase in ("PRELAUNCH", "BOOST"):
                 cy = (h - 22) * 0.42
                 size = min(w * 0.29, (h - 22) * 0.345)
@@ -296,9 +305,13 @@ class Attitude(QWidget):
                 settle = min(1.0, max(0.0, (t) / 0.55))
                 cy = (h - 22) * 0.42 * (1 - settle) + cy * settle
                 size = min(w * 0.29, (h - 22) * 0.345) * (1 - settle) + size * settle
-            elif self.phase == "PARACHUTE":
-                cy += h * 0.18 * opening
-                size = size * (1 - opening) + min(w * 0.32, h * 0.205) * opening
+            elif recovery or landed:
+                cy += (h - 20) * .15 * stretch
+                size = size * (1 - stretch) + min(w * .29, (h-22) * .21) * stretch
+                if landed:
+                    cx -= .13*w
+                elif not self.measured:
+                    cx -= .033*w*math.sin(t*1.7)*stretch
         size *= self.zoom
         qp.save()
         qp.setClipRect(QRectF(0, 0, w, h - 19))
@@ -335,8 +348,10 @@ class Attitude(QWidget):
         transform = camera @ body
         if t is not None and self.phase == "BOOST":
             self._flame(qp, transform, cx, cy, size, t)
-        if opening:
-            self._canopy(qp, transform, cx, cy, size, h, w, t, opening, az)
+        if stretch:
+            attach = np.array([cx, cy]) + size * transform[:2,0] * .72
+            scale = min(w * .29, (h - 22) * .255) * self.zoom
+            self._canopy(qp, camera, attach, scale, t, stretch, opening, landed)
         if self.normals is None:
             self.mesh = [(np.asarray(face), color) for face, color in self.mesh]
             first = np.asarray([face[:3] for face, _ in self.mesh])
@@ -367,7 +382,7 @@ class Attitude(QWidget):
         hh = self.height() - h - 14
         qp.save()
         qp.setClipRect(QRectF(0, h + 10, w, hh))
-        qp.translate(cx, h + 10 + hh / 2)
+        qp.translate(w / 2, h + 10 + hh / 2)
         qp.rotate(-roll)
         qp.translate(0, min(90, max(-90, pitch)) * hh / 180)
         qp.fillRect(QRectF(-w, -2 * hh - w, 2 * w, 2 * hh + w), QColor("#326999"))
@@ -380,7 +395,7 @@ class Attitude(QWidget):
                 qp.drawLine(QPointF(-24, z), QPointF(24, z))
                 qp.drawText(QPointF(32, z + 4), str(i))
         qp.restore()
-        qp.translate(cx, h + 10 + hh / 2)
+        qp.translate(w / 2, h + 10 + hh / 2)
         qp.setPen(QPen(QColor(GOLD), 3))
         qp.setBrush(Qt.NoBrush)
         qp.drawEllipse(QPointF(0, 0), 5, 5)
@@ -467,12 +482,15 @@ class Attitude(QWidget):
                 self.mesh = faces + [(pts * 1.86, c) for pts, _, c in fins]
         self.update()
 
-    def show_state(self, t, phase, elapsed, angles=None, velocity=None):
+    def show_state(self, t, phase, elapsed, angles=None, velocity=None, recovered=False):
+        self.measured = False
+        self.recovered = recovered
         self.phase = phase
         self.demo_time = elapsed
         if angles is not None and all(
             v is not None and math.isfinite(v) for v in angles
         ):
+            self.measured = True
             self.angles = angles
             self.mode = "Measured  /  R %.0f°   P %.0f°   Y %.0f°" % tuple(angles)
         elif (
@@ -490,6 +508,11 @@ class Attitude(QWidget):
         else:
             self.angles = (0, 82 if phase == "PARACHUTE" else 90, 0)
             self.mode = "Preview  ·  drag to orbit"
+            if phase == "PARACHUTE":
+                step = "Line stretch" if elapsed < .32 else "Inflating" if elapsed < 1.17 else "Under canopy"
+                self.mode = step + "  ·  illustrative"
+            elif recovered and phase == "LANDED":
+                self.mode = "Touchdown  ·  illustrative"
         self.update()
 
     def preview_rod(self, rod=None):
@@ -504,6 +527,7 @@ class Attitude(QWidget):
             self.preview_rod(curve.get("rod"))
             return
         phase, when = "PRELAUNCH", 0
+        deployed = False
         for stamp, key, _ in curve.get("events", []):
             if stamp > t + 0.0005:
                 break
@@ -514,6 +538,7 @@ class Attitude(QWidget):
                 "GROUND_HIT": "LANDED",
                 "SIMULATION_END": "ENDED",
             }.get(key)
+            deployed |= state == "PARACHUTE"
             if state and phase != "LANDED":
                 phase, when = state, stamp
         if phase == "PRELAUNCH":
@@ -521,7 +546,7 @@ class Attitude(QWidget):
             return
         i = max(1, min(len(curve["t"]) - 1, np.searchsorted(curve["t"], t)))
         velocity = [curve[k][i] - curve[k][i - 1] for k in ("x", "y", "h")]
-        self.show_state(t, phase, t - when, velocity=velocity)
+        self.show_state(t, phase, t - when, velocity=velocity, recovered=deployed)
 
     def telemetry(self, tr, stale):
         if not tr.rows or stale:
@@ -536,6 +561,11 @@ class Attitude(QWidget):
             "GROUND_HIT": "LANDED",
             "SIMULATION_END": "ENDED",
         }.get(tr.phase.upper(), tr.phase.upper())
+        if phase == "ENDED" and tr.recovery is not None and any(
+            "GROUND_HIT" in event.upper() or "LANDED" in event.upper()
+            for _, event in tr.events
+        ):
+            phase = "LANDED"
         if t <= 0 and phase == "BOOST":
             phase = "PRELAUNCH"
         start = tr.points[tr.start][0]
@@ -552,4 +582,5 @@ class Attitude(QWidget):
             t - start,
             tuple(row[k] for k in ("roll", "pitch", "yaw")),
             velocity,
+            recovered=tr.recovery is not None,
         )

@@ -18,6 +18,15 @@ PROFILE = ("geopotential_height", "wind_speed", "wind_direction")
 FIELDS = SURFACE + tuple(f"{key}_{h}hPa" for h in LEVELS for key in PROFILE)
 
 
+HEIGHTS = (80, 120, 180)
+EXTRA = {
+    **{f"{key}_{height}m": unit for height in HEIGHTS
+       for key, unit in (("wind_speed", "m/s"), ("wind_direction", "°"))},
+    **{f"{key}_{p}hPa": unit for p in LEVELS
+       for key, unit in (("temperature", "°C"), ("relative_humidity", "%"))},
+}
+
+
 def url(lat, lon):
     return "https://api.open-meteo.com/v1/forecast?" + urlencode(
         {
@@ -26,7 +35,7 @@ def url(lat, lon):
             "timezone": "GMT",
             "forecast_hours": 24,
             "current": ",".join(LIVE),
-            "hourly": ",".join(FIELDS + ("dew_point_2m",)),
+            "hourly": ",".join(FIELDS + ("dew_point_2m",) + tuple(EXTRA)),
             "wind_speed_unit": "ms",
             "temperature_unit": "celsius",
         }
@@ -58,7 +67,12 @@ def validate(snapshot):
     if times != sorted(set(times)):
         raise ValueError("Forecast times must be strictly increasing.")
     units = d["hourly_units"]
-    for key in FIELDS:
+    elevation = d.get("elevation")
+    if elevation is not None and (
+        type(elevation) not in (int, float) or not math.isfinite(elevation)
+    ):
+        raise ValueError("Invalid grid elevation")
+    for key in FIELDS + tuple(k for k in EXTRA if k in hours):
         series = hours[key]
         unit = (
             "m/s"
@@ -74,7 +88,7 @@ def validate(snapshot):
             else "hPa"
         )
         if (
-            units.get(key) != unit
+            units.get(key) != EXTRA.get(key, unit)
             or not isinstance(series, list)
             or len(series) != len(times)
         ):
@@ -133,6 +147,43 @@ def profile(snapshot, i):
             continue
         rows.append((h, z, speed, direction))
     return rows
+
+
+def layers(snapshot, index):
+    """Return display rows and ascending wind knots in metres above the grid."""
+    d = snapshot["data"]
+    hourly = d["hourly"]
+    i = max(0, index)
+    ground = d.get("elevation")
+    rows = []
+    winds = {}
+
+    def field(key):
+        return hourly[key][i] if key in hourly else None
+
+    def add(source, agl, msl, speed, bearing, temp=None, rh=None):
+        if speed == 0 and bearing is None:
+            bearing = 0
+        valid = (agl is not None and agl >= 10 and speed is not None
+                 and 0 <= speed <= 150 and bearing is not None and 0 <= bearing <= 360)
+        if valid:
+            # Prefer fixed-height forecasts where the two grids coincide.
+            winds[agl] = (speed, bearing % 360)
+        rows.append((source, agl, msl, temp, rh, speed, bearing))
+
+    for p, msl, speed, bearing in profile(snapshot, i):
+        agl = msl - ground if ground is not None and msl is not None else None
+        add(f"{p} hPa", agl, msl, speed, bearing, field(f"temperature_{p}hPa"),
+            field(f"relative_humidity_{p}hPa"))
+    for height in HEIGHTS:
+        if f"wind_speed_{height}m" in hourly:
+            add(f"{height} m", height, ground + height if ground is not None else None,
+                field(f"wind_speed_{height}m"), field(f"wind_direction_{height}m"))
+    surface = selection(snapshot, index)
+    add("10 m", 10, ground + 10 if ground is not None else None,
+        surface["wind_speed_10m"], surface["wind_direction_10m"])
+    rows.sort(key=lambda r: r[1] if r[1] is not None else -1, reverse=True)
+    return rows, [[z, *winds[z]] for z in sorted(winds)]
 
 
 def selection(snapshot, index):

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 import weather
 from attitude import Attitude
 from live import Live
+from flight_library import Library
 from playback import Playback
 from project import read_design
 from trajectory import GOLD, GRAY, Trajectory
@@ -49,7 +50,7 @@ QLabel#caption{font:600 9pt "Segoe UI";color:#91a9c1}
 QLabel#section{font:700 10pt "Segoe UI";color:#57e7cc}
 QLabel#metric{font:600 15pt Consolas;color:#f1f7ff}
 QLabel#notice{color:#ffcc77;font:10pt "Segoe UI"}
-QPushButton,QLineEdit,QComboBox{background:#192f45;border:1px solid #304964;border-radius:6px;padding:7px 11px}
+QPushButton,QLineEdit,QComboBox,QPlainTextEdit{background:#192f45;border:1px solid #304964;border-radius:6px;padding:7px 11px}
 QPushButton:hover{background:#254461;border-color:#55dbcc}
 QPushButton#primary{background:#64e6cd;color:#092325;font-weight:700}
 QPushButton:disabled,QComboBox:disabled{color:#75899f;background:#162537}
@@ -169,6 +170,7 @@ class Console(QWidget):
             None,
             self.file,
             button("Open .ork model", self.choose, True),
+            button("Save mission", self.go_library),
         )
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
@@ -179,11 +181,39 @@ class Console(QWidget):
         self.tabs.addTab(self.overlay, "Live overlay")
         self.status = label("Ready", "notice", True)
         layout.addWidget(self.status)
+        self.library = Library(self)
+        self.tabs.addTab(self.library, "Flight library")
+        from validation_view import Validation
+        self.validation = Validation(self, table, put)
+        self.tabs.addTab(self.validation, "Validation")
+        self.tabs.currentChanged.connect(self.library_changed)
+        if project and Path(project).suffix.lower() == ".mission":
+            self.library.open_path(Path(project))
+            return
         default = HERE.parent / "Bounty.ork"
         if project or default.is_file():
             self.load(project or default)
         else:
             self.status.setText("Open an OpenRocket project or choose Site weather.")
+
+    def go_library(self):
+        self.tabs.setCurrentWidget(self.library)
+        self.library.name.setFocus()
+        self.library.name.selectAll()
+
+    def library_changed(self, *_):
+        if self.tabs.currentWidget() is self.validation:
+            if self.overlay.queue and self.overlay.timer.isActive():
+                self.overlay.toggle()
+            self.validation.refresh()
+            self.status.setText("Validation uses frozen recordings. Live serial capture continues.")
+        if self.tabs.currentWidget() is self.library:
+            if self.overlay.queue and self.overlay.timer.isActive():
+                self.overlay.toggle()
+            self.library.refresh()
+            self.status.setText(
+                "Open a saved entry on the left, or save the active workspace on the right."
+            )
 
     def build_project(self):
         page = QWidget()
@@ -238,13 +268,17 @@ class Console(QWidget):
         if (
             len(urls) == 1
             and urls[0].isLocalFile()
-            and urls[0].toLocalFile().lower().endswith(".ork")
+            and urls[0].toLocalFile().lower().endswith((".ork", ".mission"))
         ):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
-            self.load(event.mimeData().urls()[0].toLocalFile(), simulate=True)
+            path = Path(event.mimeData().urls()[0].toLocalFile())
+            if path.suffix.lower() == ".mission":
+                self.library.open_path(path)
+            else:
+                self.load(path, simulate=True)
             event.acceptProposedAction()
 
     def choose(self):
@@ -262,6 +296,9 @@ class Console(QWidget):
             self.status.setText(f"Could not open project. {exc}")
             return
         self.design = design
+        if path and Path(path).suffix.lower() != ".mission":
+            self.library.name.clear()
+            self.library.notes.clear()
         self.attitude.project(design.xml)
         self.path = str(Path(path).resolve())
         self.reload_button.setEnabled(True)
@@ -461,8 +498,11 @@ class Console(QWidget):
         )
         self.profile = table(
             [
-                "Level (hPa)",
-                "Height (m MSL)",
+                "Layer",
+                "m AGL",
+                "m MSL",
+                "Air (°C)",
+                "RH (%)",
                 "Speed (m/s)",
                 "From (°)",
                 "Relative speed",
@@ -471,7 +511,7 @@ class Console(QWidget):
         self.profile.verticalHeader().setDefaultSectionSize(30)
         layout.addWidget(self.profile, 1)
         credit = QLabel(
-            '<a style="color:#73ccff" href="https://open-meteo.com/">Weather data by Open-Meteo</a>   ·   Hourly model estimates. Heights are geopotential. Missing readings show —.'
+            '<a style="color:#73ccff" href="https://open-meteo.com/">Weather data by Open-Meteo</a>   ·   Model estimates · AGL relative to grid elevation · Pressure levels use geopotential height · — unavailable'
         )
         credit.setOpenExternalLinks(True)
         layout.addWidget(credit)
@@ -640,18 +680,22 @@ class Console(QWidget):
             self.snapshot["data"]["hourly"]["time"][idx].replace("T", "  ")
             + " UTC   ·   Direction from (° true)"
         )
-        rows = weather.profile(self.snapshot, idx)
+        rows, winds = weather.layers(self.snapshot, self.hours.itemData(i))
+        self.upper.setText(self.upper.text() + f"   ·   {len(winds)} usable wind levels")
         self.invalidate()
         self.profile.setRowCount(0)
         self.profile.setRowCount(len(rows))
-        peak = max([1] + [v for _, _, v, _ in rows if v is not None])
-        for j, (level, height, speed, direction) in enumerate(reversed(rows)):
+        peak = max([1] + [r[5] for r in rows if r[5] is not None])
+        for j, (level, agl, height, temp, rh, speed, direction) in enumerate(rows):
             put(
                 self.profile,
                 j,
                 [
                     level,
-                    fmt(height, "", 0),
+                    fmt(agl, "", 1),
+                    fmt(height, "", 1),
+                    fmt(temp),
+                    fmt(rh, "", 0),
                     fmt(speed),
                     fmt(direction, "", 0),
                     "—" if speed is None else "",
@@ -667,7 +711,7 @@ class Console(QWidget):
                 layout = QVBoxLayout(cell)
                 layout.setContentsMargins(8, 0, 8, 0)
                 layout.addWidget(bar)
-                self.profile.setCellWidget(j, 4, cell)
+                self.profile.setCellWidget(j, 7, cell)
 
     def build_day(self):
         self.worker = None
@@ -801,7 +845,7 @@ class Console(QWidget):
         layout.addWidget(self.message)
         layout.addWidget(
             label(
-                "OpenRocket comparison   ·   Surface wind with project turbulence   ·   Moisture via virtual temperature   ·   Upper-air profile for context only",
+                "OpenRocket 24.12 uses available wind layers   ·   23.09 uses 10 m wind   ·   Temperature and pressure follow the engine atmosphere anchored at the surface",
                 wrap=True,
             )
         )
@@ -826,6 +870,7 @@ class Console(QWidget):
 
     def invalidate(self):
         self.start_live.setEnabled(False)
+        self.last_result = None
         self.overlay.reference()
         self.cancel_run()
         self.go.setEnabled(False)
@@ -903,6 +948,7 @@ class Console(QWidget):
             site=self.snapshot["site"],
             values=v,
             elevation=d.get("elevation"),
+            winds=weather.layers(self.snapshot, self.hours.currentData())[1],
         )
         age = (
             datetime.now(timezone.utc)
@@ -992,68 +1038,74 @@ class Console(QWidget):
                 raise ValueError(data["error"])
             if data["config"] != self.request["config"]:
                 raise ValueError("Wrong configuration returned")
-            ref, day = data["reference"], data["forecast"]
-            self.base.setData(ref["t"], ref["h"])
-            if day:
-                self.day.setData(day["t"], day["h"])
-            result = day or ref
-            if not self.override_rod.isChecked() and result.get("rod"):
-                rod = result["rod"]
-                for field, key in (
-                    (self.elevation, "elevation"),
-                    (self.heading, "heading"),
-                ):
-                    field.blockSignals(True)
-                    field.setValue(round(rod[key], 1) % 360)
-                    field.blockSignals(False)
-                self.rod_info.setText(
-                    ("Into wind" if rod["into_wind"] else "Project")
-                    + " · "
-                    + self.bearing_label(rod)
-                )
-            self.overlay.reference(
-                result,
-                self.file.text()
-                + (" / Weather" if day else " / Project")
-                + " / "
-                + self.motor.currentText(),
-                self.request.copy(),
-                baseline=ref if day else None,
-                xml=self.design.xml,
-            )
-            self.start_live.setEnabled(True)
-            self.chart.enableAutoRange()
-            for w, v in zip(
-                self.summary_day[1:],
-                [
-                    fmt(result["peak"], " m"),
-                    f"{day['peak'] - ref['peak']:+.1f} m" if day else "—",
-                    fmt(result["apogee"], " s"),
-                    fmt(result["duration"], " s"),
-                ],
-            ):
-                w.setText(v)
-            self.playback.reset((ref, day) if day else (ref,))
-            self.path_view.reset()
-            warnings = [
-                prefix + warning
-                for prefix, items in [
-                    ("File · ", data["loadWarnings"]),
-                    ("Project · ", ref["warnings"]),
-                    ("Weather · ", day["warnings"] if day else []),
-                ]
-                for warning in items
-            ]
-            self.message.setText(
-                f"Project peak {ref['peak']:.1f} m   ·   "
-                + (
-                    "OpenRocket warnings   /   " + "   ·   ".join(warnings)
-                    if warnings
-                    else "No engine warnings."
-                )
-            )
+            self.show_result(data)
         except Exception as exc:
             self.message.setText("Simulation unavailable. " + str(exc))
+
+    def show_result(self, data):
+        ref, day = data["reference"], data["forecast"]
+        self.base.setData(ref["t"], ref["h"])
+        if day:
+            self.day.setData(day["t"], day["h"])
+        result = day or ref
+        if not self.override_rod.isChecked() and result.get("rod"):
+            rod = result["rod"]
+            for field, key in (
+                (self.elevation, "elevation"),
+                (self.heading, "heading"),
+            ):
+                field.blockSignals(True)
+                field.setValue(round(rod[key], 1) % 360)
+                field.blockSignals(False)
+            self.rod_info.setText(
+                ("Into wind" if rod["into_wind"] else "Project")
+                + " · "
+                + self.bearing_label(rod)
+            )
+        self.overlay.reference(
+            result,
+            self.file.text()
+            + (" / Weather" if day else " / Project")
+            + " / "
+            + self.motor.currentText(),
+            self.request.copy(),
+            baseline=ref if day else None,
+            xml=self.design.xml,
+        )
+        self.start_live.setEnabled(True)
+        self.chart.enableAutoRange()
+        for w, v in zip(
+            self.summary_day[1:],
+            [
+                fmt(result["peak"], " m"),
+                f"{day['peak'] - ref['peak']:+.1f} m" if day else "—",
+                fmt(result["apogee"], " s"),
+                fmt(result["duration"], " s"),
+            ],
+        ):
+            w.setText(v)
+        self.playback.reset((ref, day) if day else (ref,))
+        self.path_view.reset()
+        warnings = [
+            prefix + warning
+            for prefix, items in [
+                ("File · ", data["loadWarnings"]),
+                ("Project · ", ref["warnings"]),
+                ("Weather · ", day["warnings"] if day else []),
+            ]
+            for warning in items
+        ]
+        self.message.setText(
+            (day.get("wind_summary", "Archived surface wind") + "   ·   " if day else "")
+            + f"Project peak {ref['peak']:.1f} m   ·   "
+            + (
+                "OpenRocket warnings   /   " + "   ·   ".join(warnings)
+                if warnings
+                else "No engine warnings."
+            )
+        )
+        self.last_result = data
+        self.overlay.pending_context = self.library.context()
 
     def closeEvent(self, event):
         self.overlay.halt()

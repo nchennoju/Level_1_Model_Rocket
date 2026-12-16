@@ -59,6 +59,27 @@ def rod_options(options, override):
     }
 
 
+def apply_winds(options, cls, env, winds):
+    # OpenRocket adds the headwind vector to vehicle velocity for airspeed.
+    # The angle is clockwise from north, matching the weather FROM bearing.
+    options.setWindSpeedAverage(float(env["speed"]))
+    options.setWindDirection(math.radians(env["direction"]))
+    if len(winds) < 2:
+        return "10 m wind only · no upper wind available"
+    if not hasattr(options, "getMultiLevelWindModel"):
+        return "10 m wind only · engine lacks multilevel support"
+
+    intensity = options.getAverageWindModel().getTurbulenceIntensity()
+    model = options.getMultiLevelWindModel()
+    model.clearLevels()
+    model.setAltitudeReference(cls("models.wind.WindModel$AltitudeReference").AGL)
+    for height, speed, direction in winds:
+        model.addWindLevel(float(height), float(speed), math.radians(direction),
+                           float(speed * intensity))
+    options.setWindModelType(cls("models.wind.WindModelType").MULTI_LEVEL)
+    return f"{len(winds)} wind layers · 10–{winds[-1][0]:,.0f} m AGL"
+
+
 def simulate(req):
     import jpype as jp
 
@@ -208,12 +229,11 @@ def simulate(req):
         options.setISAAtmosphere(False)
         options.setLaunchTemperature(env["kelvin"])
         options.setLaunchPressure(env["pressure"])
-        options.setWindSpeedAverage(float(env["speed"]))
-        # Provider gives a bearing FROM. This engine stores the wind vector heading.
-        options.setWindDirection(math.radians((env["direction"] + 180) % 360))
+        wind_summary = apply_winds(options, cls, env, req.get("winds", []))
         if streaming:
             return serve(run)
         forecast = run()
+        forecast["wind_summary"] = wind_summary
         return dict(
             reference=reference,
             forecast=forecast,

@@ -93,11 +93,14 @@ async function boot(){
  }
  function dynamic(){
    const d=last;
+   line('truth', d.truth.map(point), '#42f5d1', 3, true);
    let count=0;
    for(const segment of d.blue)line('blue'+count++,segment.map(point),'#49c5ff',4);
    for(const [name,obj] of lines)if(name.startsWith('blue')&&Number(name.slice(4))>=count)obj.entity.show=false;
    line('pink',d.pink.map(point),'#ff77b5',4,true);
-   line('ring',d.ring.map(point),'#ff9acd',2);
+   ['#51e4da','#ffd166','#ff914e'].forEach((color,i)=>{
+     line('contour'+i,(d.rings[i]||[]).map(point),color,2);
+   });
    const color=C.Color.fromCssColorString('#ff93ca').withAlpha(.62);
    for(let i=0;i<d.cloud.length;i++){
      const dot=i<dots.length?dots.get(i):dots.add({pixelSize:3,color});

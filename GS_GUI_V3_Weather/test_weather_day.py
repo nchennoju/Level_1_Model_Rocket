@@ -35,6 +35,36 @@ class WeatherTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             weather.validate(snap)
 
+    def test_altitude_layers(self):
+        snap = sample()
+        d = snap["data"]
+        d["elevation"] = 330
+        for key, unit in weather.EXTRA.items():
+            d["hourly_units"][key] = unit
+            d["hourly"][key] = [None, None]
+        d["hourly"].update(
+            wind_speed_80m=[8, 9], wind_direction_80m=[360, 45],
+            geopotential_height_950hPa=[410, 410],
+            geopotential_height_900hPa=[800, 810],
+            wind_speed_900hPa=[7, 0], wind_direction_900hPa=[220, None],
+            temperature_900hPa=[8, 10], relative_humidity_900hPa=[60, 80],
+        )
+        weather.validate(snap)
+        rows, winds = weather.layers(snap, -1)
+        self.assertEqual(winds, [[10, 3, 270], [80, 8, 0], [470, 7, 220]])
+        self.assertEqual(rows[0][:5], ("900 hPa", 470, 800, 8, 60))
+        self.assertEqual(weather.layers(snap, 1)[1][-1], [480, 0, 0])
+        w = Console()
+        self.addCleanup(w.close)
+        w.display(snap, "Offline")
+        self.assertEqual(w.request["winds"], winds)
+        w.hours.setCurrentIndex(2)
+        self.assertEqual(w.request["winds"][1], [80, 9, 45])
+        self.assertEqual(w.profile.item(0, 3).text(), "10.0")
+        d["hourly_units"]["wind_speed_80m"] = "mph"
+        with self.assertRaises(ValueError):
+            weather.validate(snap)
+
     def test_air(self):
         v = weather.selection(sample(), -1)
         e = weather.environment(v)
@@ -68,7 +98,12 @@ class WeatherTest(unittest.TestCase):
         path = HERE.parent / "Bounty.ork"
         original = path.read_bytes()
         w = Console()
-        w.display(sample(), "Offline snapshot")
+        snap = sample()
+        snap["data"]["hourly"].update(
+            geopotential_height_900hPa=[800, 900],
+            wind_speed_900hPa=[3, 4], wind_direction_900hPa=[270, 270],
+        )
+        w.display(snap, "Offline snapshot")
         for i in (0, 1):
             w.inventory.setCurrentCell(i, 0)
             req = w.request
@@ -83,6 +118,9 @@ class WeatherTest(unittest.TestCase):
             self.assertNotIn("error", out)
             a, b = out["reference"], out["forecast"]
             self.assertNotEqual(a["peak"], b["peak"])
+            self.assertIn("wind", b["wind_summary"])
+            if os.environ.get("TEST_MULTILEVEL"):
+                self.assertIn("2 wind layers", b["wind_summary"])
             self.assertEqual(len(b["t"]), len(b["h"]))
             self.assertGreater(len(b["t"]), 10)
             w.playback.reset((a, b))

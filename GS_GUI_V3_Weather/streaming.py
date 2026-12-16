@@ -47,39 +47,55 @@ def read_file(path):
     with Path(path).open(encoding="utf-8-sig", newline="") as f:
         if Path(path).suffix.lower() == ".json":
             doc = json.load(f)
-            if doc.get("format") != "overlay-1":
-                raise ValueError("Unrecognized session")
-            rows = doc["samples"]
-            ref = doc["reference"]
-            validate(ref)
-            if "baseline" in ref:
-                validate(ref["baseline"])
-            ref["history"] = int(doc.get("history", 5))
-            ref["horizon"] = int(doc.get("horizon", 20))
-            ref["frames"] = doc.get("frames", [])
-            options = doc.get("dispersion", {})
-            for key, limit in (
-                ("seed", 2**32),
-                ("gust", 30),
-                ("wind", 30),
-                ("tolerance", 50),
-            ):
-                if key in options and not 0 <= float(options[key]) <= limit:
-                    raise ValueError("Invalid simulation options")
-            ref["dispersion"] = options
-            last = -1
-            for frame in ref["frames"]:
-                validate(frame)
-                if (
-                    not 0 <= frame["sample"] <= frame["received"]
-                    or frame["received"] < last
-                ):
-                    raise ValueError("Invalid replay clock")
-                last = frame["received"]
-        else:
-            rows = csv.DictReader(f)
-            ref = None
-        result = [decode(r) for r in rows]
+            return read_session(doc)
+        return checked_rows(None, csv.DictReader(f))
+
+
+def read_session(doc):
+    if doc.get("format") != "overlay-1":
+        raise ValueError("Unrecognized session")
+    rows = doc["samples"]
+    ref = doc["reference"]
+    ref["original_source"] = str(doc.get("source", "SESSION"))[:32]
+    validate(ref)
+    if "baseline" in ref:
+        validate(ref["baseline"])
+    ref["history"] = int(doc.get("history", 5))
+    ref["horizon"] = int(doc.get("horizon", 20))
+    ref["frames"] = doc.get("frames", [])
+    options = doc.get("dispersion", {})
+    for key, limit in (
+        ("seed", 2**32),
+        ("gust", 30),
+        ("wind", 30),
+        ("tolerance", 50),
+    ):
+        if key in options and not 0 <= float(options[key]) <= limit:
+            raise ValueError("Invalid simulation options")
+    from instruments_sim import profile
+
+    if doc.get("sensors") is not None:
+        ref["sensors"] = profile(doc["sensors"])
+    else:
+        ref.pop("sensors", None)
+    ref["dispersion"] = options
+    last = -1
+    for frame in ref["frames"]:
+        validate(frame)
+        if not 0 <= frame["sample"] <= frame["received"] or frame["received"] < last:
+            raise ValueError("Invalid replay clock")
+        last = frame["received"]
+    ref, rows = checked_rows(ref, rows)
+    ref.pop("_truth", None)
+    if doc.get("truth") is not None:
+        from truth import Truth
+
+        ref["_truth"] = Truth(doc["truth"], rows)
+    return ref, rows
+
+
+def checked_rows(ref, rows):
+    result = [decode(r) for r in rows]
     if not result or any(b["ts"] <= a["ts"] for a, b in itertools.pairwise(result)):
         raise ValueError("Need samples with strictly increasing timestamps")
     return ref, result
@@ -110,13 +126,15 @@ def validate(ref):
         raise ValueError("Invalid reference clock")
 
 
-def generated(ref, seed=34):
+def generated(ref, seed=34, noise=0.35):
     """Rehearsal source with delayed clock and independent sensor noise."""
     rng = np.random.default_rng(seed)
     events = iter(ref.get("events", []))
     event = next(events, None)
     phase = ""
-    for t in np.append(np.arange(0, ref["t"][-1] * 1.04, 0.1), ref["t"][-1] * 1.04):
+    end = ref["t"][-1] * 1.04
+    ticks = np.arange(0, end, 0.1)
+    for t in np.append(ticks[ticks < end], end):
         u = t / 1.04
         messages = []
         while event and event[0] <= u + 1e-6:
@@ -127,7 +145,7 @@ def generated(ref, seed=34):
         yield decode(
             {
                 "ts": t,
-                "alt_m": 1.02 * h + rng.normal(0, 0.35),
+                "alt_m": 1.02 * h + rng.normal(0, noise),
                 "east_m": x,
                 "north_m": y,
                 "event": " / ".join(messages),

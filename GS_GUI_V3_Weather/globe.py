@@ -208,8 +208,9 @@ class Globe(QWidget):
         origin=None,
         marker=None,
         blue=None,
+        truth=None,
         pink=None,
-        ring=None,
+        rings=(),
         cloud=None,
     ):
         site = coordinates(origin) or coordinates(ref.get("site") if ref else None)
@@ -238,7 +239,7 @@ class Globe(QWidget):
             return
         if self.ready:
             self.status.setText("Offline")
-        self.frame = (marker, blue, pink, ring, cloud)
+        self.frame = (marker, blue, pink, rings, cloud, truth)
 
     def flush(self):
         if self.mode.currentIndex() or self.frame is None:
@@ -258,14 +259,15 @@ class Globe(QWidget):
             return
         if self.stack.currentWidget() is self.local:
             self.stack.setCurrentWidget(self.web)
-        marker, blue, pink, ring, cloud = self.frame
+        marker, blue, pink, rings, cloud, truth = self.frame
         pos = points(np.asarray(marker).reshape(3, 1)) if marker is not None else []
         data = dict(
             key=self.sequence,
             marker=pos[0] if pos else None,
             blue=pieces(blue),
+            truth=points(truth),
             pink=points(pink),
-            ring=points(ring),
+            rings=[points(r) for r in rings],
             cloud=points(cloud),
         )
         if self.sequence != self.last_key:

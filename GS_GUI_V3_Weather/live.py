@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
 )
 
 from attitude import Attitude
-from dispersion import align, clip_path, cloud, rehearsal
+from truth import Truth
+from dispersion import LEVELS, align, clip_path, cloud, contours, rehearsal
+from instruments_sim import FIELDS, profile
 from globe import Globe
 from rerun import Rerun
 from streaming import Track, decode, read_file
@@ -36,7 +38,9 @@ from trajectory import GRAY, ground, xyz
 from trajectory import project as project_path
 
 GOLD = "#ffd166"
+CONTOUR_COLORS = ("#51e4da", GOLD, "#ff914e")
 BLUE = "#49c5ff"
+MINT = "#42f5d1"
 PINK = "#ff77b5"
 
 
@@ -86,7 +90,9 @@ class Live(QWidget):
         self.request = None
         self.pending = None
         self.pending_xml = None
+        self.pending_context = self.flight_context = None
         self.track = None
+        self.truth = None
         self.source = ""
         self.queue = []
         self.index = 0
@@ -212,6 +218,20 @@ class Live(QWidget):
             None,
             self.radius,
         )
+        self.recorded_profile = None
+        self.sensor_fields = {}
+        controls = [text("NEXT SIM", "section")]
+        for key, label, default, low, high, suffix, tip in FIELDS:
+            field = QDoubleSpinBox()
+            field.setDecimals(0 if key == "burst" else 2)
+            field.setRange(low, high)
+            field.setSingleStep(1 if key in ("loss", "burst") else 0.05)
+            field.setValue(default)
+            field.setSuffix(suffix)
+            field.setToolTip(tip + ". Takes effect on Simulate live.")
+            self.sensor_fields[key] = field
+            controls.extend([text(label), field])
+        line(box, *controls)
         for field in (self.correct, self.mc, self.landing):
             field.toggled.connect(self.redraw)
         self.window.valueChanged.connect(self.changed_window)
@@ -224,6 +244,8 @@ class Live(QWidget):
         self.top.setLabel("left", "Relative altitude", "m")
         self.base_alt = self.top.plot(pen=pg.mkPen(GRAY, width=2))
         self.primary = layers(self.top)
+        truth_pen = pg.mkPen(MINT, width=2, style=Qt.DashLine)
+        self.truth_alt = self.top.plot(pen=truth_pen)
         self.lower = chart()
         self.lower.setXLink(self.top)
         self.lower.setLabel("bottom", "Elapsed", "s")
@@ -237,8 +259,10 @@ class Live(QWidget):
                 "Altitude error  /  measured − reference",
                 "Vertical speed  /  measured & reference",
                 "Attitude  /  roll · pitch · yaw",
+                "Truth error  /  altitude · horizontal distance",
             ]
         )
+        self.view.model().item(3).setEnabled(False)
         self.view.currentIndexChanged.connect(self.redraw)
         col.addWidget(self.top, 3)
         line(col, self.view, None, action("Fit", self.fit))
@@ -261,6 +285,19 @@ class Live(QWidget):
         self.space.hideAxis("bottom")
         self.base_map = self.space.plot(pen=pg.mkPen(GRAY, width=2))
         self.spatial = layers(self.space)
+        self.truth_map = self.space.plot(pen=truth_pen)
+        self.show_truth = QCheckBox("Ground truth")
+        self.show_truth.setStyleSheet("color:" + MINT)
+        self.show_truth.setChecked(True)
+        self.show_truth.toggled.connect(self.redraw)
+        self.truth_stats = text("")
+        self.truth_stats.setToolTip(
+            "RMSE at received timestamps only. Blue = signed altitude error. "
+            "Yellow = horizontal distance. Delivery includes all elapsed packets."
+        )
+        self.show_truth.hide()
+        self.truth_stats.hide()
+        line(col, self.show_truth, self.truth_stats, None)
         self.scatter = self.space.plot(
             pen=None,
             symbol="o",
@@ -268,7 +305,18 @@ class Live(QWidget):
             symbolPen=None,
             symbolBrush=(255, 125, 184, 85),
         )
-        self.circle = self.space.plot(pen=pg.mkPen("#ff9acd", width=1.7))
+        self.outlines = [
+            self.space.plot(pen=pg.mkPen(color, width=1.8)) for color in CONTOUR_COLORS
+        ]
+        self.circle = self.outlines[1]  # Legacy P90 plot handle
+        legend = []
+        for level, color in zip(LEVELS, CONTOUR_COLORS):
+            label = text(f"━ P{level}", "section")
+            label.setStyleSheet("color:" + color)
+            label.setToolTip(f"Ellipse enclosing approximately {level}% of modeled endpoints")
+            self.mc.toggled.connect(label.setVisible)
+            legend.append(label)
+        line(side, *legend, None)
         self.globe = Globe(self.space, self.angle, self.plan)
         side.addWidget(self.globe, 3)
         self.fix = text("No position")
@@ -317,6 +365,7 @@ class Live(QWidget):
     def reference(self, ref=None, name="", request=None, baseline=None, xml=None):
         self.request = request
         self.pending_xml = xml
+        self.pending_context = None
         self.pending = dict(ref, label=name) if ref else None
         if xml and self.pending:
             self.pending["model_hash"] = hashlib.sha256(xml).hexdigest()
@@ -354,11 +403,24 @@ class Live(QWidget):
         self.controls()
         self.redraw()
 
+    def set_truth(self, truth):
+        self.truth = truth
+        available = truth is not None
+        self.show_truth.setVisible(available)
+        self.truth_stats.setVisible(available)
+        self.view.model().item(3).setEnabled(available)
+        if not available and self.view.currentIndex() == 3:
+            self.view.setCurrentIndex(0)
+
     def reset(self, ref, source):
+        if source == "SERIAL":
+            self.set_truth(None)
         if ref is self.pending:
+            self.flight_context = self.pending_context
             self.session_request = self.request
             self.attitude.project(self.pending_xml)
         elif not self.track or ref is not self.track.ref:
+            self.flight_context = None
             self.session_request = None
             same = self.pending_xml and hashlib.sha256(
                 self.pending_xml
@@ -396,6 +458,13 @@ class Live(QWidget):
             tolerance=self.tolerance.value(),
         )
 
+    def sensor_settings(self):
+        return {k: field.value() for k, field in self.sensor_fields.items()}
+
+    def restore_sensors(self, values):
+        for key, value in profile(values).items():
+            self.sensor_fields[key].setValue(value)
+
     def demo(self):
         if not self.pending:
             self.notice.setText("Run Flight simulator first.")
@@ -403,16 +472,32 @@ class Live(QWidget):
         if self.port.isOpen():
             return
         self.seed = secrets.randbits(32)
-        rows = list(rehearsal(self.pending, **self.options()))
-        self.start(self.pending, rows, "SIM LIVE")
+        stats = {}
+        sensors = self.sensor_settings()
+        samples = []
+        rows = list(rehearsal(self.pending, **self.options(), sensors=sensors,
+                              stats=stats, truth=samples))
+        self.start(self.pending, rows, "SIM LIVE", Truth(samples, rows))
+        self.recorded_profile = sensors
         self.notice.setText(
-            "Synthetic packets · New gusts each run · 500 drift scenarios · R90 is illustrative. Restart to apply input changes to the simulated flight."
+            f"Synthetic link · {stats['dropped']} of {stats['sent']} packets lost "
+            f"({100 * stats['dropped'] / stats['sent']:.1f}%) over full run · "
+            "Sensor changes apply on next Simulate live."
         )
 
-    def start(self, ref, rows, source):
+    def start(self, ref, rows, source, truth=None):
         self.halt()
+        if source == "SESSION" and "_truth" in ref:
+            ref = ref.copy()
+            truth = ref.pop("_truth")
+        self.set_truth(truth)
+        self.recorded_profile = ref.get("sensors") if source == "SESSION" else None
+        if self.recorded_profile is not None:
+            self.restore_sensors(self.recorded_profile)
         self.queue = rows
         self.reset(ref, source)
+        if truth is not None:
+            self.view.setCurrentIndex(3)
         if source == "SESSION":
             self.window.setValue(ref["history"])
             self.horizon.setValue(ref["horizon"])
@@ -457,28 +542,33 @@ class Live(QWidget):
             ) as exc:
                 self.notice.setText(str(exc))
 
+    def session_document(self):
+        reference = {k: v for k, v in self.track.ref.items() if k != "frames"}
+        return {
+            "format": "overlay-1",
+            "samples": self.track.rows,
+            "truth": self.truth.export(self.clock) if self.truth is not None else None,
+            "sensors": self.recorded_profile,
+            "reference": reference,
+            "frames": self.frames,
+            "history": self.window.value(),
+            "horizon": self.horizon.value(),
+            "source": self.source,
+            "dispersion": dict(
+                **self.options(),
+                landing=self.landing.isChecked(),
+                correct=self.correct.isChecked(),
+                mc=self.mc.isChecked(),
+            ),
+        }
+
     def export(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Save session including GPS positions", "", "Session (*.json)"
         )
         if path:
             try:
-                reference = {k: v for k, v in self.track.ref.items() if k != "frames"}
-                doc = {
-                    "format": "overlay-1",
-                    "samples": self.track.rows,
-                    "reference": reference,
-                    "frames": self.frames,
-                    "history": self.window.value(),
-                    "horizon": self.horizon.value(),
-                    "source": self.source,
-                    "dispersion": dict(
-                        **self.options(),
-                        landing=self.landing.isChecked(),
-                        correct=self.correct.isChecked(),
-                        mc=self.mc.isChecked(),
-                    ),
-                }
+                doc = self.session_document()
                 Path(path).write_text(json.dumps(doc, allow_nan=False), encoding="utf8")
                 self.notice.setText(
                     "Saved reference and received telemetry through the current frame, including GPS if available."
@@ -486,12 +576,17 @@ class Live(QWidget):
             except (OSError, ValueError, TypeError) as exc:
                 self.notice.setText(str(exc))
 
+    def duration(self):
+        if self.truth is not None:
+            return float(self.truth.t[-1])
+        return self.queue[-1]["ts"] - self.queue[0]["ts"]
+
     def toggle(self):
         if self.timer.isActive():
             self.timer.stop()
             self.state.setText(self.source + "   /   PAUSED")
         elif self.queue:
-            if self.index == len(self.queue):
+            if self.index == len(self.queue) and self.clock + 1e-8 >= self.duration():
                 self.reset(self.track.ref, self.source)
             if not self.engine.active and self.session_request:
                 self.engine.begin(self.session_request)
@@ -503,7 +598,7 @@ class Live(QWidget):
     def jump(self, value):
         if not self.queue:
             return
-        target = value / 10000 * (self.queue[-1]["ts"] - self.queue[0]["ts"])
+        target = value / 10000 * self.duration()
         if target < self.clock:
             self.reset(self.track.ref, self.source)
         if not self.engine.active and self.session_request:
@@ -530,6 +625,7 @@ class Live(QWidget):
             self.notice.setText(self.port.errorString())
             return
         self.queue = []
+        self.recorded_profile = None
         self.reset(self.pending, "SERIAL")
         self.timer.start()
         self.controls()
@@ -566,7 +662,7 @@ class Live(QWidget):
                     self.speed.currentIndex()
                 ]
             self.previous = now
-            end = self.queue[-1]["ts"] - self.queue[0]["ts"]
+            end = self.duration()
             while (
                 self.index < len(self.queue)
                 and self.queue[self.index]["ts"] - self.queue[0]["ts"]
@@ -576,7 +672,7 @@ class Live(QWidget):
                 self.index += 1
             if not self.seek.isSliderDown():
                 self.seek.setValue(int(min(1, self.clock / max(end, 0.000001)) * 10000))
-            done = self.index == len(self.queue)
+            done = self.index == len(self.queue) and self.clock + 1e-8 >= end
             self.state.setText(
                 self.source
                 + (
@@ -652,10 +748,12 @@ class Live(QWidget):
         self.radius.setText("R90  —")
         for curve in (
             *self.primary,
+            self.truth_alt,
+            self.truth_map,
             *self.spatial,
             *self.channels,
             self.scatter,
-            self.circle,
+            *self.outlines,
         ):
             curve.clear()
         base = tr.ref.get("baseline")
@@ -685,6 +783,7 @@ class Live(QWidget):
         ground(self.space, self.angle.value(), max(1, max(tr.ref["h"]) * 0.14))
         self.space.ground.setVisible(not self.plan.isChecked())
         project(0, tr.xyz)
+        self.truth_stats.clear()
         if not tr.rows:
             self.globe.present(tr.ref, base)
             self.attitude.telemetry(tr, True)
@@ -730,12 +829,29 @@ class Live(QWidget):
             if np.isfinite(x[-1] + y[-1])
             else "Position unavailable   /   altitude only"
         )
+        truth_path = None
         gaps = np.where(np.diff(t) > 2)[0] + 1 if stride == 1 else []
+        if self.truth is not None:
+            truth = self.truth
+            n = truth.count(self.clock)
+            last = len(tr.rows) - 1
+            alt, horizontal = truth.rmse[:, last]
+            self.truth_stats.setText(
+                f"RMSE   Alt {alt:.2f} m   XY {horizontal:.2f} m   RX {last + 1}/{n}"
+            )
+            if stride == 1:
+                gaps = np.flatnonzero(np.diff(truth.indices[:last + 1]) > 1) + 1
+            if self.show_truth.isChecked() and n:
+                take = np.linspace(0, n - 1, min(n, 4000), dtype=int)
+                truth_path = truth.xyz[:, take]
+                self.truth_alt.setData(truth.t[take], truth_path[2])
+                self.truth_map.setData(*screen(truth_path))
 
         def broken(a):
             return np.insert(a, gaps, np.nan) if len(gaps) else a
 
-        marker = pink = footprint = dots = None
+        marker = pink = dots = None
+        footprints = []
         self.primary[1].setData(broken(t), broken(h))
         project(1, (broken(x), broken(y), broken(h)))
         self.method.setText("—")
@@ -754,16 +870,12 @@ class Live(QWidget):
                     if spread:
                         points, center, radius = spread
                         height = pred[1][2, -1]
-                        angle = np.linspace(0, 2 * np.pi, 120)
-                        ring = center[:, None] + radius * np.array(
-                            [np.cos(angle), np.sin(angle)]
-                        )
-                        footprint = np.vstack((ring, np.full(ring.shape[1], height)))
                         dots = np.vstack((points.T, np.full(len(points), height)))
-                        for item, xy in ((self.scatter, points.T), (self.circle, ring)):
-                            item.setData(
-                                *screen(np.vstack((xy, np.full(xy.shape[1], height))))
-                            )
+                        self.scatter.setData(*screen(dots))
+                        for item, ring in zip(self.outlines, contours(points, center)):
+                            xyz_ring = np.vstack((ring, np.full(ring.shape[1], height)))
+                            footprints.append(xyz_ring)
+                            item.setData(*screen(xyz_ring))
                         where = (
                             "Ground"
                             if height <= 0.01
@@ -777,19 +889,24 @@ class Live(QWidget):
             tr.ref,
             base,
             origin=tr.origin,
+            truth=truth_path,
             marker=marker,
             blue=np.array([broken(x), broken(y), broken(h)]),
             pink=pink,
-            ring=footprint,
+            rings=footprints,
             cloud=dots,
         )
         mode = self.view.currentIndex()
         self.lower.setLabel(
             "left",
-            ["Difference", "Vertical speed", "Attitude"][mode],
-            ["m", "m/s", "°"][mode],
+            ["Difference", "Vertical speed", "Attitude", "Truth error"][mode],
+            ["m", "m/s", "°", "m"][mode],
         )
-        if mode == 0:
+        if mode == 3:
+            if self.truth is not None:
+                for curve, errors in zip(self.channels, self.truth.errors):
+                    curve.setData(broken(t), broken(errors[selected]))
+        elif mode == 0:
             self.channels[0].setData(
                 broken(t), broken(h - np.interp(t, tr.t, tr.xyz[2], right=np.nan))
             )
