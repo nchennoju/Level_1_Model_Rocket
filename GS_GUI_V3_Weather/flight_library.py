@@ -183,6 +183,7 @@ class Library(QWidget):
             liveMap=o.globe.mode.currentIndex(),
             plan=o.plan.isChecked(),
             channel=o.view.currentIndex(),
+            altitude_mode=o.altitude_mode.currentIndex(),
             angle=w.path_view.angle.value(),
             liveAngle=o.angle.value(),
             speed=o.speed.currentIndex(),
@@ -214,6 +215,7 @@ class Library(QWidget):
             (o.horizon, "ahead"),
         ):
             field.setValue(int(v[key]))
+        o.altitude_mode.setCurrentIndex(v.get("altitude_mode", 0))
         o.restore_sensors(v.get("sensors"))
         for field, key in (
             (o.wind, "wind"),

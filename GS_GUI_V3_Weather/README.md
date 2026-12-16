@@ -63,6 +63,8 @@ The local server binds to 127.0.0.1 on a random port and serves only the page an
 
 Run Flight simulator first. If Compare weather is enabled, the weather run becomes the overlay reference. Changes to the simulator affect new sessions only.
 
+- **Live overlay → Altitude** defaults to **Raw**. **Kalman** smooths the blue altitude trace, position history, marker and readout. **Kalman + raw** overlays the original measurements in muted gray on the altitude chart. Both filtered modes retain the current raw readout. Switch during playback or serial capture without restarting. Sessions and missions remember the selection.
+- The display uses a causal constant-rate Kalman filter with actual packet intervals, resetting after gaps over two seconds. Expect some lag during abrupt changes. Altitude errors, vertical speed, prediction inputs, saved measurements and validation always use raw telemetry. The pink prediction can therefore start slightly above or below the smoothed marker.
 - **Simulate live** on either tab starts a new synthetic run. It replays the active reference with a delayed clock, measurement noise and randomized horizontal drift. This exercises the interface and is not independent validation.
 
   **Ground truth** toggles the dashed mint altitude and position history in synthetic rehearsals, including the offline globe. This is the simulated flight after clock, scale and drift changes, before sensor errors and packet loss. The reference remains separate. Truth is used for display and evaluation only.

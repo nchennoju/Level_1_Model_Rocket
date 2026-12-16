@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from attitude import Attitude
+from altitude_display import AltitudeDisplay
 from truth import Truth
 from dispersion import LEVELS, align, clip_path, cloud, contours, rehearsal
 from instruments_sim import FIELDS, profile
@@ -243,7 +244,18 @@ class Live(QWidget):
         self.top = chart()
         self.top.setLabel("left", "Relative altitude", "m")
         self.base_alt = self.top.plot(pen=pg.mkPen(GRAY, width=2))
+        self.raw_alt = self.top.plot(pen=pg.mkPen("#98aab8", width=1.2), connect="finite")
         self.primary = layers(self.top)
+        self.altitude_mode = QComboBox()
+        self.altitude_mode.addItems(["Raw", "Kalman", "Kalman + raw"])
+        self.altitude_mode.setToolTip(
+            "Display only · Kalman smooths the blue trace, marker and readout. "
+            "Error plots, predictions and recordings use raw measurements."
+        )
+        self.altitude_mode.currentIndexChanged.connect(self.redraw)
+        self.raw_readout = text("")
+        self.raw_readout.setStyleSheet("color:#98aab8")
+        line(col, text("ALTITUDE", "section"), self.altitude_mode, None, self.raw_readout)
         truth_pen = pg.mkPen(MINT, width=2, style=Qt.DashLine)
         self.truth_alt = self.top.plot(pen=truth_pen)
         self.lower = chart()
@@ -429,6 +441,7 @@ class Live(QWidget):
         self.engine.begin(self.session_request)
         self.frames = []
         self.track = Track(ref)
+        self.altitude_display = AltitudeDisplay()
         self.method.setText("—")
         self.source = source
         self.title.setText(str(ref.get("label", "Reference"))[:47])
@@ -502,6 +515,7 @@ class Live(QWidget):
             self.window.setValue(ref["history"])
             self.horizon.setValue(ref["horizon"])
             options = ref.get("dispersion", {})
+            self.altitude_mode.setCurrentIndex(options.get("altitude_mode", 0))
             self.seed = int(options.get("seed", 34))
             for field, key, default in (
                 (self.wind, "wind", 0.5),
@@ -556,6 +570,7 @@ class Live(QWidget):
             "source": self.source,
             "dispersion": dict(
                 **self.options(),
+                altitude_mode=self.altitude_mode.currentIndex(),
                 landing=self.landing.isChecked(),
                 correct=self.correct.isChecked(),
                 mc=self.mc.isChecked(),
@@ -745,6 +760,8 @@ class Live(QWidget):
         tr = self.track
         if tr is None:
             return
+        self.raw_readout.clear()
+        self.raw_alt.clear()
         self.radius.setText("R90  —")
         for curve in (
             *self.primary,
@@ -816,7 +833,14 @@ class Live(QWidget):
             )
         ) or (self.queue and self.clock - t[-1] > 2)
         self.attitude.telemetry(tr, stale)
-        self.metrics.setText(f"T+{t[-1]:.2f} s    /    {h[-1]:.1f} m")
+        altitude_mode = self.altitude_mode.currentIndex()
+        shown = h
+        if altitude_mode:
+            history = self.altitude_display.update(tr.points)
+            shown = np.array([history[i] for i in selected])
+            self.raw_readout.setText(f"Raw   {h[-1]:.1f} m")
+        tag = "Kalman  " if altitude_mode else ""
+        self.metrics.setText(f"T+{t[-1]:.2f} s    /    {tag}{shown[-1]:.1f} m")
         self.phase.setText(
             {
                 "RECOVERY_DEVICE_DEPLOYMENT": "RECOVERY DEPLOYED",
@@ -852,15 +876,17 @@ class Live(QWidget):
 
         marker = pink = dots = None
         footprints = []
-        self.primary[1].setData(broken(t), broken(h))
-        project(1, (broken(x), broken(y), broken(h)))
+        if altitude_mode == 2:
+            self.raw_alt.setData(broken(t), broken(h))
+        self.primary[1].setData(broken(t), broken(shown))
+        project(1, (broken(x), broken(y), broken(shown)))
         self.method.setText("—")
         if stale:
             self.fix.setText("Last received position   /   stale")
         if not stale:
-            marker = (x[-1], y[-1], h[-1])
-            self.primary[3].setData(t[-1:], h[-1:])
-            project(3, (x[-1:], y[-1:], h[-1:]))
+            marker = (x[-1], y[-1], shown[-1])
+            self.primary[3].setData(t[-1:], shown[-1:])
+            project(3, (x[-1:], y[-1:], shown[-1:]))
             pred = self.prediction(tr, t[-1])
             if pred is not None:
                 if not self.landing.isChecked():
@@ -891,7 +917,7 @@ class Live(QWidget):
             origin=tr.origin,
             truth=truth_path,
             marker=marker,
-            blue=np.array([broken(x), broken(y), broken(h)]),
+            blue=np.array([broken(x), broken(y), broken(shown)]),
             pink=pink,
             rings=footprints,
             cloud=dots,
